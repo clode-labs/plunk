@@ -14,13 +14,7 @@ import {
 } from '../app/constants.js';
 import {buildRawMessage, type RawMessageParams} from '../utils/mime.js';
 
-/**
- * When AWS_SES_ACCESS_KEY_ID / AWS_SES_SECRET_ACCESS_KEY are both set we pass
- * them as static credentials. Otherwise we omit `credentials` entirely so the
- * AWS SDK falls back to its default provider chain (env, ECS/EC2 instance
- * profile, or EKS IRSA / web-identity token). This lets the same image run with
- * a pod-assumed IAM role and no baked-in access keys.
- */
+/** Static keys when both are set, else the SDK default chain (see AWS_SES_STATIC_CREDENTIALS) */
 const awsCredentials = AWS_SES_STATIC_CREDENTIALS
   ? {credentials: {accessKeyId: AWS_SES_ACCESS_KEY_ID, secretAccessKey: AWS_SES_SECRET_ACCESS_KEY}}
   : {};

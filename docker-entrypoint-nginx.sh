@@ -87,7 +87,7 @@ echo "📋 Starting services with PM2..."
 # DISABLE_SMTP / DISABLE_WIKI are set to "true". We disable SMTP because email
 # is sent via the SES API (the inbound SMTP relay is not used) and disable the
 # wiki because both bind privileged ports (465/587, 1000) that crash-loop when
-# the container runs as non-root (e.g. on EKS/Fargate). See issue #315.
+# the container runs as non-root (e.g. on EKS/Fargate). See useplunk/plunk#315.
 cat > /tmp/ecosystem.config.js << PMEOF
 const apps = [
     {
