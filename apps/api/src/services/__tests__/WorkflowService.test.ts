@@ -1,51 +1,8 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {beforeEach, describe, expect, it} from 'vitest';
 import {WorkflowExecutionStatus, WorkflowStepType, WorkflowTriggerType} from '@plunk/db';
 import {WorkflowService} from '../WorkflowService';
-import {Keys} from '../keys';
+import {WorkflowTriggerService} from '../WorkflowTriggerService';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
-
-// Mock Redis for caching tests - must be inline to avoid hoisting issues
-vi.mock('../../database/redis', () => {
-  const store = new Map<string, {value: string; expiry?: number}>();
-  return {
-    redis: {
-      get: vi.fn(async (key: string) => {
-        const item = store.get(key);
-        if (!item) return null;
-        if (item.expiry && Date.now() > item.expiry) {
-          store.delete(key);
-          return null;
-        }
-        return item.value;
-      }),
-      set: vi.fn(async (key: string, value: string) => {
-        store.set(key, {value});
-        return 'OK';
-      }),
-      setex: vi.fn(async (key: string, seconds: number, value: string) => {
-        store.set(key, {value, expiry: Date.now() + seconds * 1000});
-        return 'OK';
-      }),
-      del: vi.fn(async (key: string) => {
-        store.delete(key);
-        return 1;
-      }),
-      incr: vi.fn(async (key: string) => {
-        const current = store.get(key);
-        const newValue = current ? parseInt(current.value) + 1 : 1;
-        store.set(key, {value: String(newValue)});
-        return newValue;
-      }),
-      expire: vi.fn(async (key: string, seconds: number) => {
-        const item = store.get(key);
-        if (!item) return 0;
-        store.set(key, {...item, expiry: Date.now() + seconds * 1000});
-        return 1;
-      }),
-      clear: () => store.clear(),
-    },
-  };
-});
 
 describe('WorkflowService', () => {
   let projectId: string;
@@ -54,13 +11,6 @@ describe('WorkflowService', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
-  });
-
-  afterEach(async () => {
-    const {redis} = await import('../../database/redis');
-    if ('clear' in redis) {
-      (redis as unknown as {clear: () => void}).clear();
-    }
   });
 
   // ========================================
@@ -129,24 +79,6 @@ describe('WorkflowService', () => {
       ).rejects.toThrow('Event name is required');
     });
 
-    it('should invalidate cache when creating enabled workflow', async () => {
-      const {redis} = await import('../../database/redis');
-      const cacheKey = Keys.Workflow.enabled(projectId);
-
-      // Set cache
-      await redis.set(cacheKey, JSON.stringify([{id: 'old'}]));
-
-      // Create enabled workflow
-      await WorkflowService.create(projectId, {
-        name: 'Test',
-        eventName: 'test.event',
-        enabled: true,
-      });
-
-      // Cache should be invalidated
-      const cached = await redis.get(cacheKey);
-      expect(cached).toBeNull();
-    });
   });
 
   describe('get', () => {
@@ -165,7 +97,6 @@ describe('WorkflowService', () => {
         type: WorkflowStepType.DELAY,
       });
 
-      // Create transition
       await prisma.workflowTransition.create({
         data: {
           fromStepId: step1.id,
@@ -225,11 +156,9 @@ describe('WorkflowService', () => {
       const workflow = await factories.createWorkflow({projectId});
       const contact = await factories.createContact({projectId});
 
-      // Add steps
       await factories.createWorkflowStep({workflowId: workflow.id});
       await factories.createWorkflowStep({workflowId: workflow.id});
 
-      // Add executions
       await factories.createWorkflowExecution(workflow.id, contact.id);
 
       const result = await WorkflowService.list(projectId);
@@ -323,23 +252,6 @@ describe('WorkflowService', () => {
       expect(updated.allowReentry).toBe(true);
     });
 
-    it('should invalidate cache when enabling workflow', async () => {
-      const {redis} = await import('../../database/redis');
-      const cacheKey = Keys.Workflow.enabled(projectId);
-
-      const workflow = await factories.createWorkflow({
-        projectId,
-        enabled: false,
-      });
-
-      // Set cache
-      await redis.set(cacheKey, JSON.stringify([]));
-
-      await WorkflowService.update(projectId, workflow.id, {enabled: true});
-
-      const cached = await redis.get(cacheKey);
-      expect(cached).toBeNull();
-    });
   });
 
   describe('delete', () => {
@@ -363,21 +275,45 @@ describe('WorkflowService', () => {
       expect(steps).toHaveLength(0);
     });
 
-    it('should invalidate cache when deleting enabled workflow', async () => {
-      const {redis} = await import('../../database/redis');
-      const cacheKey = Keys.Workflow.enabled(projectId);
+  });
 
-      const workflow = await factories.createWorkflow({
-        projectId,
-        enabled: true,
-      });
+  /**
+   * Every tracked event reads the project's enabled workflows from a cache, so each change below
+   * must reach the next event. The first event primes the cache before the change.
+   */
+  describe('the next event after a change', () => {
+    async function runsAfterEvent(workflowId: string, contactId: string) {
+      await WorkflowTriggerService.onEvent(projectId, 'cache.event', contactId, undefined);
+      return prisma.workflowExecution.count({where: {workflowId}});
+    }
 
-      await redis.set(cacheKey, JSON.stringify([{id: workflow.id}]));
+    it('starts a workflow created enabled', async () => {
+      const contact = await factories.createContact({projectId});
+      await WorkflowTriggerService.onEvent(projectId, 'cache.event', contact.id, undefined);
 
-      await WorkflowService.delete(projectId, workflow.id);
+      const workflow = await WorkflowService.create(projectId, {name: 'New', eventName: 'cache.event', enabled: true});
 
-      const cached = await redis.get(cacheKey);
-      expect(cached).toBeNull();
+      expect(await runsAfterEvent(workflow.id, contact.id)).toBe(1);
+    });
+
+    it('starts a workflow once it is enabled', async () => {
+      const contact = await factories.createContact({projectId});
+      const workflow = await WorkflowService.create(projectId, {name: 'Later', eventName: 'cache.event'});
+      expect(await runsAfterEvent(workflow.id, contact.id)).toBe(0);
+
+      await WorkflowService.update(projectId, workflow.id, {enabled: true});
+
+      expect(await runsAfterEvent(workflow.id, contact.id)).toBe(1);
+    });
+
+    it('stops starting a workflow once it is disabled', async () => {
+      const contact = await factories.createContact({projectId});
+      const workflow = await WorkflowService.create(projectId, {name: 'Off', eventName: 'cache.event', enabled: true});
+      await WorkflowTriggerService.onEvent(projectId, 'other.event', contact.id, undefined);
+
+      await WorkflowService.update(projectId, workflow.id, {enabled: false});
+
+      expect(await runsAfterEvent(workflow.id, contact.id)).toBe(0);
     });
   });
 
@@ -498,6 +434,44 @@ describe('WorkflowService', () => {
       expect(step.templateId).toBe(template.id);
     });
 
+    it('should reject foreign and missing templates without revealing which exists', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const {project: otherProject} = await factories.createUserWithProject();
+      const foreignTemplate = await factories.createTemplate({projectId: otherProject.id});
+      const missingTemplateId = '00000000-0000-0000-0000-000000000000';
+
+      const addEmailStep = (templateId: string) =>
+        WorkflowService.addStep(projectId, workflow.id, {
+          type: WorkflowStepType.SEND_EMAIL,
+          name: 'Send welcome email',
+          position: {x: 200, y: 100},
+          config: {},
+          templateId,
+        });
+
+      await expect(addEmailStep(foreignTemplate.id)).rejects.toMatchObject({
+        code: 404,
+        message: 'Template not found',
+      });
+      await expect(addEmailStep(missingTemplateId)).rejects.toMatchObject({
+        code: 404,
+        message: 'Template not found',
+      });
+      await expect(
+        WorkflowService.addStep(projectId, workflow.id, {
+          type: WorkflowStepType.DELAY,
+          name: 'Wait 1 hour',
+          position: {x: 200, y: 100},
+          config: {delay: 3600},
+          templateId: foreignTemplate.id,
+        }),
+      ).rejects.toMatchObject({code: 404, message: 'Template not found'});
+
+      const addedSteps = await prisma.workflowStep.findMany({where: {workflowId: workflow.id}});
+      expect(addedSteps).toHaveLength(1);
+      expect(addedSteps[0]?.type).toBe(WorkflowStepType.TRIGGER);
+    });
+
     it('should auto-connect to previous step by default', async () => {
       const workflow = await factories.createWorkflow({projectId});
 
@@ -612,6 +586,33 @@ describe('WorkflowService', () => {
       });
 
       expect(updated.templateId).toBe(template2.id);
+    });
+
+    it('should reject updating an email step to foreign and missing templates', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const template = await factories.createTemplate({projectId});
+      const {project: otherProject} = await factories.createUserWithProject();
+      const foreignTemplate = await factories.createTemplate({projectId: otherProject.id});
+      const missingTemplateId = '00000000-0000-0000-0000-000000000000';
+      const step = await factories.createWorkflowStep({
+        workflowId: workflow.id,
+        type: WorkflowStepType.SEND_EMAIL,
+        templateId: template.id,
+      });
+
+      await expect(
+        WorkflowService.updateStep(projectId, workflow.id, step.id, {
+          templateId: foreignTemplate.id,
+        }),
+      ).rejects.toMatchObject({code: 404, message: 'Template not found'});
+      await expect(
+        WorkflowService.updateStep(projectId, workflow.id, step.id, {
+          templateId: missingTemplateId,
+        }),
+      ).rejects.toMatchObject({code: 404, message: 'Template not found'});
+
+      const unchanged = await prisma.workflowStep.findUnique({where: {id: step.id}});
+      expect(unchanged?.templateId).toBe(template.id);
     });
 
     it('should remove template reference when set to null', async () => {
@@ -754,6 +755,67 @@ describe('WorkflowService', () => {
       expect(noTransition.condition).toEqual({branch: 'no'});
     });
 
+    it('should reject a second outgoing transition from a non-condition step', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const step1 = await factories.createWorkflowStep({workflowId: workflow.id, type: WorkflowStepType.DELAY});
+      const step2 = await factories.createWorkflowStep({workflowId: workflow.id});
+      const step3 = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      await WorkflowService.createTransition(projectId, workflow.id, {
+        fromStepId: step1.id,
+        toStepId: step2.id,
+      });
+
+      await expect(
+        WorkflowService.createTransition(projectId, workflow.id, {
+          fromStepId: step1.id,
+          toStepId: step3.id,
+        }),
+      ).rejects.toThrow(/already leads to another step/i);
+    });
+
+    it('should reject connecting a step to itself', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const step = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      await expect(
+        WorkflowService.createTransition(projectId, workflow.id, {
+          fromStepId: step.id,
+          toStepId: step.id,
+        }),
+      ).rejects.toThrow(/cannot be connected to itself/i);
+    });
+
+    it('should reject an outgoing transition from an EXIT step', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const exitStep = await factories.createWorkflowStep({workflowId: workflow.id, type: WorkflowStepType.EXIT});
+      const step2 = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      await expect(
+        WorkflowService.createTransition(projectId, workflow.id, {
+          fromStepId: exitStep.id,
+          toStepId: step2.id,
+        }),
+      ).rejects.toThrow(/exit step ends the flow/i);
+    });
+
+    it('should reject a transition that would close a loop', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id, type: WorkflowStepType.DELAY});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id, type: WorkflowStepType.DELAY});
+      const stepC = await factories.createWorkflowStep({workflowId: workflow.id, type: WorkflowStepType.DELAY});
+
+      await prisma.workflowTransition.create({data: {fromStepId: stepA.id, toStepId: stepB.id}});
+      await prisma.workflowTransition.create({data: {fromStepId: stepB.id, toStepId: stepC.id}});
+
+      await expect(
+        WorkflowService.createTransition(projectId, workflow.id, {
+          fromStepId: stepC.id,
+          toStepId: stepA.id,
+        }),
+      ).rejects.toThrow(/loop/i);
+    });
+
     it('should throw 404 when steps not found', async () => {
       const workflow = await factories.createWorkflow({projectId});
 
@@ -763,6 +825,166 @@ describe('WorkflowService', () => {
           toStepId: 'non-existent-2',
         }),
       ).rejects.toThrow('One or both steps not found');
+    });
+  });
+
+  describe('insertStepOnTransition', () => {
+    it('should split a transition into two around the new step', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+
+      const newStep = await WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+        type: WorkflowStepType.DELAY,
+        name: 'Inserted delay',
+        config: {},
+      });
+
+      const original = await prisma.workflowTransition.findUnique({where: {id: transition.id}});
+      expect(original?.toStepId).toBe(newStep.id);
+
+      const outgoing = await prisma.workflowTransition.findMany({where: {fromStepId: newStep.id}});
+      expect(outgoing).toHaveLength(1);
+      expect(outgoing[0]?.toStepId).toBe(stepB.id);
+    });
+
+    it('should preserve the branch condition on the upstream transition', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const conditionStep = await factories.createWorkflowStep({
+        workflowId: workflow.id,
+        type: WorkflowStepType.CONDITION,
+      });
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: conditionStep.id, toStepId: stepB.id, condition: {branch: 'yes'}, priority: 3},
+      });
+
+      const newStep = await WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+        type: WorkflowStepType.SEND_EMAIL,
+        name: 'Inserted email',
+        config: {},
+      });
+
+      const original = await prisma.workflowTransition.findUnique({where: {id: transition.id}});
+      expect(original?.condition).toEqual({branch: 'yes'});
+      expect(original?.priority).toBe(3);
+
+      // The transition carrying the flow onwards is unconditional
+      const outgoing = await prisma.workflowTransition.findMany({where: {fromStepId: newStep.id}});
+      expect(outgoing[0]?.condition).toBeNull();
+    });
+
+    it('should reject inserting an email step with a foreign template', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+      const {project: otherProject} = await factories.createUserWithProject();
+      const foreignTemplate = await factories.createTemplate({projectId: otherProject.id});
+      const stepCount = await prisma.workflowStep.count({where: {workflowId: workflow.id}});
+
+      await expect(
+        WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+          type: WorkflowStepType.SEND_EMAIL,
+          name: 'Inserted email',
+          config: {},
+          templateId: foreignTemplate.id,
+        }),
+      ).rejects.toMatchObject({code: 404, message: 'Template not found'});
+
+      const original = await prisma.workflowTransition.findUnique({where: {id: transition.id}});
+      expect(original?.toStepId).toBe(stepB.id);
+      expect(await prisma.workflowStep.count({where: {workflowId: workflow.id}})).toBe(stepCount);
+    });
+
+    it('should attach the downstream step to the first branch when inserting a CONDITION', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+
+      const conditionStep = await WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+        type: WorkflowStepType.CONDITION,
+        name: 'Inserted condition',
+        config: {},
+      });
+
+      // A condition routes only by branch, so B has to hang off one of them
+      const outgoing = await prisma.workflowTransition.findMany({where: {fromStepId: conditionStep.id}});
+      expect(outgoing).toHaveLength(1);
+      expect(outgoing[0]?.toStepId).toBe(stepB.id);
+      expect(outgoing[0]?.condition).toEqual({branch: 'yes'});
+    });
+
+    it('should reject inserting an EXIT step', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+
+      await expect(
+        WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+          type: WorkflowStepType.EXIT,
+          name: 'Exit',
+          config: {},
+        }),
+      ).rejects.toThrow(/exit step ends the flow/i);
+
+      // Nothing was created and the original wiring is untouched
+      const original = await prisma.workflowTransition.findUnique({where: {id: transition.id}});
+      expect(original?.toStepId).toBe(stepB.id);
+    });
+
+    it('should reject inserting a TRIGGER step', async () => {
+      const workflow = await factories.createWorkflow({projectId});
+      const stepA = await factories.createWorkflowStep({workflowId: workflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: workflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+
+      await expect(
+        WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+          type: WorkflowStepType.TRIGGER,
+          name: 'Trigger',
+          config: {},
+        }),
+      ).rejects.toThrow(/trigger step cannot be inserted/i);
+    });
+
+    it('should throw 404 for a transition from another project', async () => {
+      const {project: otherProject} = await factories.createUserWithProject();
+      const otherWorkflow = await factories.createWorkflow({projectId: otherProject.id});
+      const stepA = await factories.createWorkflowStep({workflowId: otherWorkflow.id});
+      const stepB = await factories.createWorkflowStep({workflowId: otherWorkflow.id});
+
+      const transition = await prisma.workflowTransition.create({
+        data: {fromStepId: stepA.id, toStepId: stepB.id},
+      });
+
+      const workflow = await factories.createWorkflow({projectId});
+
+      await expect(
+        WorkflowService.insertStepOnTransition(projectId, workflow.id, transition.id, {
+          type: WorkflowStepType.DELAY,
+          name: 'Inserted delay',
+          config: {},
+        }),
+      ).rejects.toThrow('Transition not found');
     });
   });
 
@@ -992,7 +1214,7 @@ describe('WorkflowService', () => {
       const cancelled = await WorkflowService.cancelExecution(projectId, workflow.id, execution.id);
 
       expect(cancelled.status).toBe(WorkflowExecutionStatus.CANCELLED);
-      expect(cancelled.completedAt).toBeDefined();
+      expect(cancelled.completedAt).not.toBeNull();
     });
   });
 });

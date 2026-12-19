@@ -1,14 +1,21 @@
-export const MARKDOWN_SLUGS: ReadonlySet<string> = new Set([
+/** The pages with a Markdown version. Apart from their text, so the middleware and footer don't load it. */
+const MARKDOWN_SLUGS = [
   'index',
   'pricing',
+  'changelog',
   'features/workflows',
   'features/segments',
   'features/inbound-email',
   'features/email-editor',
   'features/smtp',
-]);
+  'features/mcp',
+] as const;
+
+export type MarkdownSlug = (typeof MARKDOWN_SLUGS)[number];
+
+const slugs: ReadonlySet<string> = new Set(MARKDOWN_SLUGS);
 
 export function hasMarkdownVariant(pathname: string): boolean {
   const slug = pathname.replace(/^\/+|\/+$/g, '') || 'index';
-  return MARKDOWN_SLUGS.has(slug);
+  return slugs.has(slug);
 }

@@ -1,5 +1,41 @@
-import {type NtfyNotification, NtfyPriority, NtfyTag} from '@plunk/types';
 import signale from 'signale';
+
+import {NTFY_URL} from '../app/constants.js';
+
+/**
+ * Priority levels for ntfy notifications
+ * Based on ntfy.sh documentation
+ */
+enum NtfyPriority {
+  MIN = 1, // No vibration/sound, relegated to "Other notifications"
+  LOW = 2, // No vibration/sound, hidden until drawer opened
+  DEFAULT = 3, // Short vibration and sound (standard)
+  HIGH = 4, // Long vibration, pop-over notification
+  MAX = 5, // Long vibration bursts, pop-over notification
+}
+
+/**
+ * Tags for ntfy notifications (emoji shortcuts)
+ */
+enum NtfyTag {
+  WARNING = 'warning',
+  ERROR = 'rotating_light',
+  SUCCESS = 'white_check_mark',
+  MONEY = 'money_with_wings',
+  SHIELD = 'shield',
+  ROCKET = 'rocket',
+  BELL = 'bell',
+  CHART = 'chart_with_upwards_trend',
+  SKULL = 'skull',
+  INFO = 'information_source',
+}
+
+interface NtfyNotification {
+  title: string;
+  message: string;
+  priority?: NtfyPriority;
+  tags?: NtfyTag[];
+}
 
 /**
  * Service for sending notifications via ntfy.sh
@@ -9,16 +45,10 @@ export class NtfyService {
   private static ntfyUrl: string | null = null;
   private static isConfigured = false;
 
-  /**
-   * Send a notification to ntfy
-   * @param notification - The notification details
-   * @returns Promise<void>
-   */
   public static async send(notification: NtfyNotification): Promise<void> {
     this.initialize();
 
     if (!this.ntfyUrl) {
-      // Silently skip if not configured
       return;
     }
 
@@ -53,9 +83,6 @@ export class NtfyService {
     }
   }
 
-  /**
-   * Send a high-priority notification
-   */
   public static async sendHigh(title: string, message: string, tags?: NtfyTag[]): Promise<void> {
     await this.send({
       title,
@@ -65,9 +92,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Send a max-priority urgent notification
-   */
   public static async sendUrgent(title: string, message: string, tags?: NtfyTag[]): Promise<void> {
     await this.send({
       title,
@@ -77,9 +101,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Send a low-priority informational notification
-   */
   public static async sendInfo(title: string, message: string, tags?: NtfyTag[]): Promise<void> {
     await this.send({
       title,
@@ -89,9 +110,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Send a default priority notification
-   */
   public static async sendDefault(title: string, message: string, tags?: NtfyTag[]): Promise<void> {
     await this.send({
       title,
@@ -101,9 +119,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about a new project creation
-   */
   public static async notifyProjectCreated(projectName: string, projectId: string, userId: string): Promise<void> {
     await this.sendDefault(
       'New Project Created',
@@ -112,11 +127,6 @@ export class NtfyService {
     );
   }
 
-  // ===== Event-specific notification helpers =====
-
-  /**
-   * Notify about subscription started
-   */
   public static async notifySubscriptionStarted(
     projectName: string,
     projectId: string,
@@ -129,9 +139,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about subscription cancelled
-   */
   public static async notifySubscriptionCancelled(
     projectName: string,
     projectId: string,
@@ -144,9 +151,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about project disabled due to security risk
-   */
   public static async notifyProjectDisabledForSecurity(
     projectName: string,
     projectId: string,
@@ -160,9 +164,14 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about payment failure
-   */
+  public static async notifyPhishingReview(projectName: string, projectId: string, finding: string): Promise<void> {
+    await this.sendUrgent(
+      'Phishing Suspected - Review Needed',
+      `Project "${projectName}" (${projectId}) was flagged for phishing but not disabled, because it is an established project. Review it and disable it by hand if needed. ${finding}`,
+      [NtfyTag.SHIELD, NtfyTag.WARNING],
+    );
+  }
+
   public static async notifyPaymentFailed(projectName: string, projectId: string): Promise<void> {
     await this.sendHigh('Payment Failed', `Payment failed for project "${projectName}" (${projectId})`, [
       NtfyTag.WARNING,
@@ -170,15 +179,91 @@ export class NtfyService {
     ]);
   }
 
-  /**
-   * Notify about project disabled due to payment failure
-   */
   public static async notifyProjectDisabledForPayment(projectName: string, projectId: string): Promise<void> {
     await this.sendUrgent(
       'Project Disabled - Payment Failed',
       `Project "${projectName}" (${projectId}) was automatically disabled due to a failed recurring payment`,
       [NtfyTag.WARNING, NtfyTag.MONEY, NtfyTag.ERROR],
     );
+  }
+
+  /**
+   * Notify that a card refused the off-session verification charge - URGENT
+   */
+  public static async notifyCardVerificationFailed(
+    projectName: string,
+    projectId: string,
+    declineCode: string,
+  ): Promise<void> {
+    await this.sendUrgent(
+      'Project Disabled - Card Verification Failed',
+      `Project "${projectName}" (${projectId}) was paused: the card refused an off-session charge (${declineCode}). Sending resumes if the customer adds a card that passes.`,
+      [NtfyTag.SHIELD, NtfyTag.MONEY, NtfyTag.ERROR],
+    );
+  }
+
+  /**
+   * Notify that card verification needs the customer - LOW priority.
+   *
+   * Not a fraud signal on its own: an SCA challenge or a soft decline on an otherwise good
+   * card. Sending is paused until the customer updates the card. Watch the volume here — if it
+   * stops being rare, a hosted re-authentication flow is worth building.
+   */
+  public static async notifyCardVerificationRequiresAction(
+    projectName: string,
+    projectId: string,
+    reason: string,
+  ): Promise<void> {
+    await this.send({
+      title: 'Card Verification Needs Attention',
+      message: `Project "${projectName}" (${projectId}) could not complete card verification: ${reason}. Sending paused until the customer updates the card.`,
+      priority: NtfyPriority.LOW,
+      tags: [NtfyTag.WARNING, NtfyTag.MONEY],
+    });
+  }
+
+  /**
+   * Notify that a project paused for its card passed verification on a new one - LOW priority.
+   */
+  public static async notifyCardVerificationRecovered(projectName: string, projectId: string): Promise<void> {
+    await this.send({
+      title: 'Card Verification Recovered',
+      message: `Project "${projectName}" (${projectId}) passed card verification on a new card. Sending resumed.`,
+      priority: NtfyPriority.LOW,
+      tags: [NtfyTag.MONEY],
+    });
+  }
+
+  /**
+   * Notify that a project never reached a verification verdict.
+   *
+   * Urgent past the escalation window, because by then the project has been sending for a day
+   * on a card nothing has confirmed — the exact state verification exists to prevent.
+   */
+  public static async notifyCardVerificationStalled(
+    projectName: string,
+    projectId: string,
+    status: string,
+    stalledForMinutes: number,
+    beyondEscalation: boolean,
+  ): Promise<void> {
+    const message = `Project "${projectName}" (${projectId}) has been ${status} for ${stalledForMinutes} minute(s) and is still able to send. Verify the card manually or disable the project.`;
+
+    if (beyondEscalation) {
+      await this.sendUrgent('Card Verification Stalled', message, [
+        NtfyTag.SHIELD,
+        NtfyTag.WARNING,
+        NtfyTag.ERROR,
+      ]);
+      return;
+    }
+
+    await this.send({
+      title: 'Card Verification Stalled',
+      message,
+      priority: NtfyPriority.DEFAULT,
+      tags: [NtfyTag.WARNING, NtfyTag.MONEY],
+    });
   }
 
   /**
@@ -205,9 +290,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about project deletion - DEFAULT priority
-   */
   public static async notifyProjectDeleted(projectName: string, projectId: string, userId: string): Promise<void> {
     await this.sendDefault('Project Deleted', `Project "${projectName}" (${projectId}) was deleted by user ${userId}`, [
       NtfyTag.WARNING,
@@ -255,7 +337,6 @@ export class NtfyService {
     const globalCountKey = `ntfy:bounce:count`;
     const bounceListKey = `ntfy:bounce:latest`;
 
-    // Increment global counter
     const globalCount = await redis.incr(globalCountKey);
 
     // Store this bounce event in a list (keep latest 20)
@@ -275,12 +356,9 @@ export class NtfyService {
       await redis.expire(bounceListKey, 86400);
     }
 
-    // Only send notification every 20 bounces
     if (globalCount % 20 === 0) {
-      // Get the latest 20 bounces
       const latestBounces = await redis.lrange(bounceListKey, 0, 19);
 
-      // Parse and format the bounce events
       const bounceDetails = latestBounces
         .map(bounce => {
           try {
@@ -317,9 +395,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about new user account created via signup - LOW priority
-   */
   public static async notifyUserSignup(userEmail: string, userId: string): Promise<void> {
     await this.send({
       title: 'New User Signup',
@@ -327,6 +402,15 @@ export class NtfyService {
       priority: NtfyPriority.LOW,
       tags: [NtfyTag.ROCKET, NtfyTag.SUCCESS],
     });
+  }
+
+  /**
+   * Notify about a user deleting their own account - DEFAULT priority
+   */
+  public static async notifyUserDeleted(userEmail: string, userId: string): Promise<void> {
+    await this.sendDefault('Account Deleted', `User deleted their account: ${userEmail} (${userId})`, [
+      NtfyTag.WARNING,
+    ]);
   }
 
   /**
@@ -342,13 +426,10 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about new user account created via OAuth - LOW priority
-   */
   public static async notifyUserOAuthSignup(
     userEmail: string,
     userId: string,
-    provider: 'GitHub' | 'Google',
+    provider: 'GitHub' | 'Google' | 'Authentik',
   ): Promise<void> {
     await this.send({
       title: `New User - ${provider} OAuth`,
@@ -374,11 +455,6 @@ export class NtfyService {
     });
   }
 
-  // ===== Campaign event notifications =====
-
-  /**
-   * Notify about campaign scheduled - DEFAULT priority
-   */
   public static async notifyCampaignScheduled(
     campaignName: string,
     projectName: string,
@@ -410,9 +486,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about campaign send completed - DEFAULT priority
-   */
   public static async notifyCampaignSendCompleted(
     campaignName: string,
     projectName: string,
@@ -426,9 +499,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about campaign cancelled - LOW priority
-   */
   public static async notifyCampaignCancelled(
     campaignName: string,
     projectName: string,
@@ -442,9 +512,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about campaign deleted - LOW priority
-   */
   public static async notifyCampaignDeleted(
     campaignName: string,
     projectName: string,
@@ -458,9 +525,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about workflow created - LOW priority
-   */
   public static async notifyWorkflowCreated(
     workflowName: string,
     projectName: string,
@@ -474,11 +538,6 @@ export class NtfyService {
     });
   }
 
-  // ===== Workflow event notifications =====
-
-  /**
-   * Notify about workflow enabled
-   */
   public static async notifyWorkflowEnabled(
     workflowName: string,
     projectName: string,
@@ -491,9 +550,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about workflow disabled
-   */
   public static async notifyWorkflowDisabled(
     workflowName: string,
     projectName: string,
@@ -506,9 +562,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about workflow deleted - LOW priority
-   */
   public static async notifyWorkflowDeleted(
     workflowName: string,
     projectName: string,
@@ -522,9 +575,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about workflow execution failed
-   */
   public static async notifyWorkflowExecutionFailed(
     workflowName: string,
     projectName: string,
@@ -539,9 +589,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about domain added
-   */
   public static async notifyDomainAdded(domain: string, projectName: string, projectId: string): Promise<void> {
     await this.sendDefault(
       'Domain Added',
@@ -550,11 +597,6 @@ export class NtfyService {
     );
   }
 
-  // ===== Domain verification notifications =====
-
-  /**
-   * Notify about domain verified
-   */
   public static async notifyDomainVerified(domain: string, projectName: string, projectId: string): Promise<void> {
     await this.sendDefault(
       'Domain Verified',
@@ -563,9 +605,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about domain verification failed
-   */
   public static async notifyDomainVerificationFailed(
     domain: string,
     projectName: string,
@@ -578,9 +617,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about domain removed
-   */
   public static async notifyDomainRemoved(domain: string, projectName: string, projectId: string): Promise<void> {
     await this.sendInfo(
       'Domain Removed',
@@ -619,8 +655,6 @@ export class NtfyService {
     );
   }
 
-  // ===== Billing and usage limit notifications =====
-
   /**
    * Notify about billing limit exceeded - MAX priority (blocks operations)
    */
@@ -651,17 +685,23 @@ export class NtfyService {
   }
 
   /**
-   * Notify about API keys regenerated
+   * API keys created, rolled, revoked or about to expire, and members added - HIGH priority (security)
    */
-  public static async notifyApiKeysRegenerated(projectName: string, projectId: string, userId: string): Promise<void> {
+  public static async notifyProjectSecurityChange(
+    projectName: string,
+    projectId: string,
+    event: string,
+    actorEmail?: string,
+    subject?: string,
+  ): Promise<void> {
+    const by = actorEmail ? ` by ${actorEmail}` : '';
+    const what = subject ? ` (${subject})` : '';
     await this.sendHigh(
-      'API Keys Regenerated',
-      `API keys for project "${projectName}" (${projectId}) were regenerated by user ${userId}`,
+      'Project Access Changed',
+      `${event}${what} in project "${projectName}" (${projectId})${by}`,
       [NtfyTag.SHIELD, NtfyTag.WARNING],
     );
   }
-
-  // ===== API key notifications =====
 
   /**
    * Notify about contact import started - MIN priority (routine, high volume)
@@ -680,11 +720,6 @@ export class NtfyService {
     });
   }
 
-  // ===== Contact import notifications =====
-
-  /**
-   * Notify about contact import completed
-   */
   public static async notifyContactImportCompleted(
     projectName: string,
     projectId: string,
@@ -701,9 +736,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about contact import failed
-   */
   public static async notifyContactImportFailed(
     projectName: string,
     projectId: string,
@@ -717,9 +749,6 @@ export class NtfyService {
     );
   }
 
-  /**
-   * Notify about segment created - MIN priority
-   */
   public static async notifySegmentCreated(segmentName: string, projectName: string, projectId: string): Promise<void> {
     await this.send({
       title: 'Segment Created',
@@ -729,11 +758,6 @@ export class NtfyService {
     });
   }
 
-  // ===== Segment notifications =====
-
-  /**
-   * Notify about segment membership computed - LOW priority
-   */
   public static async notifySegmentMembershipComputed(
     segmentName: string,
     projectName: string,
@@ -787,9 +811,6 @@ export class NtfyService {
     });
   }
 
-  /**
-   * Notify about segment deleted - MIN priority
-   */
   public static async notifySegmentDeleted(segmentName: string, projectName: string, projectId: string): Promise<void> {
     await this.send({
       title: 'Segment Deleted',
@@ -821,15 +842,12 @@ export class NtfyService {
     ]);
   }
 
-  /**
-   * Initialize the ntfy service with the configured URL
-   */
   private static initialize(): void {
     if (this.isConfigured) {
       return;
     }
 
-    this.ntfyUrl = process.env.NTFY_URL || null;
+    this.ntfyUrl = NTFY_URL || null;
     this.isConfigured = true;
 
     if (!this.ntfyUrl) {

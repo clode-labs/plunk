@@ -4,21 +4,20 @@ import Head from 'next/head';
 import {AppProps} from 'next/app';
 import {useRouter} from 'next/router';
 import {toast, Toaster} from 'sonner';
-import {SWRConfig} from 'swr';
-import {network} from '../lib/network';
 import {hasMarkdownVariant} from '../content/markdown-slugs';
 import {DefaultSeo} from 'next-seo';
 import Script from 'next/script';
-import {Bricolage_Grotesque, Hanken_Grotesk, JetBrains_Mono} from 'next/font/google';
+import {Funnel_Display, Funnel_Sans, JetBrains_Mono} from 'next/font/google';
+import {MotionConfig} from 'framer-motion';
 
-const display = Bricolage_Grotesque({
+const display = Funnel_Display({
   subsets: ['latin'],
   variable: '--font-display',
   display: 'swap',
   weight: ['400', '500', '600', '700', '800'],
 });
 
-const body = Hanken_Grotesk({
+const body = Funnel_Sans({
   subsets: ['latin'],
   variable: '--font-body',
   display: 'swap',
@@ -32,12 +31,6 @@ const mono = JetBrains_Mono({
   weight: ['400', '500'],
 });
 
-/**
- * Main app component
- * @param props Props
- * @param props.Component App component
- * @param props.pageProps
- */
 function App({Component, pageProps}: AppProps) {
   const router = useRouter();
   const pathname = (router.asPath.split('?')[0] ?? '').split('#')[0] ?? '/';
@@ -53,42 +46,34 @@ function App({Component, pageProps}: AppProps) {
   }, []);
 
   return (
-    <div className={`${display.variable} ${body.variable} ${mono.variable}`}>
-      <Head>
-        <title>Plunk | The Open-Source Email Platform</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" key={'viewport'} />
-        {markdownHref && <link rel="alternate" type="text/markdown" href={markdownHref} />}
-      </Head>
-      <Toaster position={'top-right'} />
+    <MotionConfig reducedMotion="user">
+      <div className={`${display.variable} ${body.variable} ${mono.variable}`}>
+        <Head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0" key={'viewport'} />
+          {markdownHref && <link rel="alternate" type="text/markdown" href={markdownHref} />}
+        </Head>
+        <Toaster position={'top-right'} />
 
-      <Component {...pageProps} />
-    </div>
+        <Component {...pageProps} />
+      </div>
+    </MotionConfig>
   );
 }
 
-/**
- * Main app root component that houses all components
- * @param props Default nextjs props
- */
 export default function WithProviders(props: AppProps) {
   return (
-    <SWRConfig
-      value={{
-        fetcher: (url: string) => network.fetch('GET', url),
-        revalidateOnFocus: true,
-      }}
-    >
+    <>
       <DefaultSeo
         defaultTitle={'Plunk | The Open-Source Email Platform'}
         title={'Plunk | The Open-Source Email Platform'}
         description={
-          'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at $0.001 per email. Self-hostable and privacy-first.'
+          'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at €0.001 per email. Self-hostable and privacy-first.'
         }
         twitter={{cardType: 'summary_large_image', handle: '@useplunk', site: '@useplunk'}}
         openGraph={{
           title: 'Plunk | The Open-Source Email Platform',
           description:
-            'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at $0.001 per email. Self-hostable and privacy-first.',
+            'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at €0.001 per email. Self-hostable and privacy-first.',
           images: [
             {
               url: `https://www.useplunk.com/api/og?title=${encodeURIComponent('The Open-Source Email Platform')}`,
@@ -98,7 +83,6 @@ export default function WithProviders(props: AppProps) {
             },
           ],
         }}
-        additionalMetaTags={[{property: 'title', content: 'Plunk | The Open-Source Email Platform'}]}
       />
 
       <Script
@@ -109,6 +93,6 @@ export default function WithProviders(props: AppProps) {
       />
 
       <App {...props} />
-    </SWRConfig>
+    </>
   );
 }

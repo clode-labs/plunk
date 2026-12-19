@@ -1,179 +1,141 @@
 import {zodResolver} from '@hookform/resolvers/zod';
 import type {Project} from '@plunk/db';
 import {ProjectSchemas} from '@plunk/shared';
-import {
-  Button,
-  Card,
-  CardContent,
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  IconSpinner,
-  Input,
-} from '@plunk/ui';
-import {AnimatePresence, motion} from 'framer-motion';
-import {FolderPlus, UserPlus} from 'lucide-react';
+import {Form, FormControl, FormField, FormItem, FormLabel, Input} from '@plunk/ui';
 import {NextSeo} from 'next-seo';
+import Link from 'next/link';
 import {useRouter} from 'next/router';
 import React, {useState} from 'react';
 import {useForm} from 'react-hook-form';
 import type {z} from 'zod';
 
+import {
+  AuthFieldRow,
+  authInputClassName,
+  AuthLayout,
+  AuthSubmit,
+  quietLinkClassName,
+} from '../../components/auth/AuthLayout';
+import {FieldMessage} from '../../components/FieldMessage';
 import {useActiveProject} from '../../lib/contexts/ActiveProjectProvider';
 import {useProjects} from '../../lib/hooks/useProject';
-import {network} from '../../lib/network';
+import {errorText, network} from '../../lib/network';
+import {logout} from '../../lib/session';
+
+type CreateValues = z.infer<typeof ProjectSchemas.create>;
 
 export default function CreateProject() {
-  const {mutate: projectsMutate} = useProjects();
+  const {data: projects, mutate: projectsMutate} = useProjects();
   const {setActiveProject} = useActiveProject();
   const router = useRouter();
-
-  const form = useForm<z.infer<typeof ProjectSchemas.create>>({
-    resolver: zodResolver(ProjectSchemas.create),
-    defaultValues: {
-      name: '',
-    },
-  });
-
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  async function onSubmit(values: z.infer<typeof ProjectSchemas.create>) {
+  const form = useForm<CreateValues>({
+    resolver: zodResolver(ProjectSchemas.create),
+    defaultValues: {name: ''},
+  });
+
+  async function onSubmit(values: CreateValues) {
     try {
       const newProject = await network.fetch<Project, typeof ProjectSchemas.create>(
         'POST',
         '/users/@me/projects',
         values,
       );
-
-      // Refresh the projects list
       await projectsMutate();
-
-      // Set the newly created project as active
       setActiveProject(newProject);
-
-      // Redirect into onboarding for this project
       await router.push('/onboarding');
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : 'Something went wrong');
+      setErrorMessage(errorText(error, 'Something went wrong. Try again.'));
     }
   }
 
+  const hasProjects = (projects?.length ?? 0) > 0;
+
   return (
     <>
-      <NextSeo title="Create Project" />
-      <div
-        className={'min-h-screen flex items-center justify-center bg-gradient-to-br from-neutral-50 to-neutral-100 p-4'}
+      <NextSeo title="Create project" />
+      <AuthLayout
+        title={hasProjects ? 'Create a project' : 'Create your first project'}
+        description="A project has its own contacts, templates and campaigns. Most teams need only one."
+        footer={
+          // Without a project the sidebar never renders, so this is a zero-project user's only
+          // route to their account or to logging out.
+          <nav className="flex items-center gap-3 text-sm">
+            {hasProjects && (
+              <>
+                <Link href="/" className={quietLinkClassName}>
+                  Back to dashboard
+                </Link>
+                <span aria-hidden className="text-neutral-300">
+                  ·
+                </span>
+              </>
+            )}
+            <Link href="/account" className={quietLinkClassName}>
+              Account
+            </Link>
+            <span aria-hidden className="text-neutral-300">
+              ·
+            </span>
+            <button type="button" onClick={() => void logout()} className={quietLinkClassName}>
+              Log out
+            </button>
+          </nav>
+        }
       >
-        <div className={'flex flex-col gap-6 max-w-2xl w-full'}>
-          <div className="text-center mb-2">
-            <h1 className="text-3xl font-bold mb-2">Welcome to Plunk</h1>
-            <p className="text-neutral-600">Choose how you&#39;d like to get started</p>
-          </div>
+        <Form {...form}>
+          <form
+            noValidate
+            onSubmit={e => {
+              e.preventDefault();
+              void form.handleSubmit(onSubmit)(e);
+            }}
+          >
+            <FormField
+              control={form.control}
+              name="name"
+              render={({field, fieldState}) => (
+                <FormItem className="space-y-1.5">
+                  <AuthFieldRow label={<FormLabel>Project name</FormLabel>} />
+                  <FormControl>
+                    <Input
+                      placeholder="Northwind Coffee"
+                      autoComplete="off"
+                      className={authInputClassName}
+                      autoFocus
+                      {...field}
+                      onChange={e => {
+                        field.onChange(e);
+                        setErrorMessage(null);
+                      }}
+                      aria-invalid={!!fieldState.error || errorMessage !== null}
+                    />
+                  </FormControl>
+                  <FieldMessage
+                    error={
+                      fieldState.error
+                        ? field.value
+                          ? (fieldState.error.message ?? 'Use a shorter name')
+                          : 'Give your project a name'
+                        : errorMessage
+                    }
+                    hint="Usually your company or product. You can change it later."
+                  />
+                </FormItem>
+              )}
+            />
 
-          <div className="grid md:grid-cols-2 gap-6">
-            <Card className="border-2 hover:border-neutral-300 transition-colors">
-              <CardContent className="p-0">
-                <Form {...form}>
-                  <form
-                    onSubmit={e => {
-                      e.preventDefault();
-                      void form.handleSubmit(onSubmit)(e);
-                    }}
-                    className="p-6 md:p-8"
-                  >
-                    <div className="flex flex-col gap-6">
-                      <div className="flex flex-col items-center text-center gap-3">
-                        <div className="w-12 h-12 rounded-full bg-neutral-900 text-white flex items-center justify-center">
-                          <FolderPlus className="w-6 h-6" />
-                        </div>
-                        <div>
-                          <h2 className="text-xl font-bold mb-1">Create a new project</h2>
-                          <p className="text-sm text-neutral-500">Start from scratch and set up your own project.</p>
-                        </div>
-                      </div>
+            <AuthSubmit busy={form.formState.isSubmitting} busyText="Creating…">
+              Create project
+            </AuthSubmit>
+          </form>
+        </Form>
 
-                      <div className="grid gap-2">
-                        <FormField
-                          control={form.control}
-                          name="name"
-                          render={({field}) => (
-                            <FormItem>
-                              <FormLabel>Project Name</FormLabel>
-                              <FormControl>
-                                <Input placeholder="My Awesome Project" {...field} />
-                              </FormControl>
-                              <FormDescription>You can change this later</FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-
-                      <AnimatePresence>
-                        {errorMessage && (
-                          <motion.p
-                            initial={{opacity: 0, y: -10}}
-                            animate={{opacity: 1, y: 0}}
-                            exit={{opacity: 0, y: -10}}
-                            className="text-sm font-medium text-red-500"
-                          >
-                            {errorMessage}
-                          </motion.p>
-                        )}
-                      </AnimatePresence>
-
-                      <motion.div layout>
-                        <Button type="submit" className="w-full" disabled={form.formState.isSubmitting}>
-                          {form.formState.isSubmitting ? (
-                            <>
-                              <IconSpinner size="sm" className="mr-2" />
-                              Creating...
-                            </>
-                          ) : (
-                            <>
-                              <FolderPlus className="w-4 h-4 mr-2" />
-                              Create Project
-                            </>
-                          )}
-                        </Button>
-                      </motion.div>
-                    </div>
-                  </form>
-                </Form>
-              </CardContent>
-            </Card>
-
-            <Card className="border-2 hover:border-neutral-300 transition-colors">
-              <CardContent className="p-6 md:p-8 h-full">
-                <div className="flex flex-col gap-6 h-full">
-                  <div className="flex flex-col items-center text-center gap-3">
-                    <div className="w-12 h-12 rounded-full bg-neutral-100 text-neutral-900 flex items-center justify-center">
-                      <UserPlus className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h2 className="text-xl font-bold mb-1">Join an existing project</h2>
-                      <p className="text-sm text-neutral-500">Get access to a project created by your team</p>
-                    </div>
-                  </div>
-
-                  <div className="flex-1 flex flex-col justify-center">
-                    <div className="bg-neutral-50 rounded-lg p-6 border border-neutral-200">
-                      <p className="text-sm text-neutral-600 text-center leading-relaxed">
-                        Contact your project administrator and ask them to add you as a member. They can invite you from
-                        the project settings page.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      </div>
+        <p className="mt-6 text-center text-sm text-balance text-neutral-500">
+          Joining a team instead? Ask an admin to invite you from Settings → Team.
+        </p>
+      </AuthLayout>
     </>
   );
 }

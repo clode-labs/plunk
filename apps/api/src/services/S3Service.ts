@@ -15,12 +15,12 @@ import {
   S3_ENABLED,
   S3_ENDPOINT,
   S3_FORCE_PATH_STYLE,
+  S3_PREFIX,
   S3_PUBLIC_URL,
 } from '../app/constants.js';
 
-/**
- * S3-compatible storage client for Minio
- */
+const KEY_PREFIX = S3_PREFIX ? `${S3_PREFIX}/` : '';
+
 let s3Client: S3Client | null = null;
 
 if (S3_ENABLED) {
@@ -35,9 +35,6 @@ if (S3_ENABLED) {
   });
 }
 
-/**
- * Initialize the S3 bucket if it doesn't exist
- */
 export async function initializeBucket(): Promise<void> {
   if (!s3Client) {
     throw new Error('S3 is not enabled');
@@ -63,7 +60,6 @@ export async function initializeBucket(): Promise<void> {
           error.$metadata.httpStatusCode === 404));
     if (isNotFoundError) {
       bucketExists = false;
-      // Bucket doesn't exist, create it
       try {
         await s3Client.send(
           new CreateBucketCommand({
@@ -81,7 +77,7 @@ export async function initializeBucket(): Promise<void> {
     }
   }
 
-  // Set public read policy for the bucket (both for new and existing buckets)
+  // Set public read policy for the upload prefix (both for new and existing buckets)
   try {
     const bucketPolicy = {
       Version: '2012-10-17',
@@ -91,7 +87,7 @@ export async function initializeBucket(): Promise<void> {
           Effect: 'Allow',
           Principal: '*',
           Action: ['s3:GetObject'],
-          Resource: [`arn:aws:s3:::${S3_BUCKET}/*`],
+          Resource: [`arn:aws:s3:::${S3_BUCKET}/${KEY_PREFIX}*`],
         },
       ],
     };
@@ -104,7 +100,7 @@ export async function initializeBucket(): Promise<void> {
     );
 
     if (!bucketExists) {
-      signale.info(`[S3] Set public read policy for bucket: ${S3_BUCKET}`);
+      signale.info(`[S3] Set public read policy for: ${S3_BUCKET}/${KEY_PREFIX}*`);
     }
   } catch (policyError) {
     signale.error('[S3] Failed to set bucket policy:', policyError);
@@ -124,9 +120,6 @@ interface UploadFileResult {
   key: string;
 }
 
-/**
- * Upload a file to S3/Minio
- */
 export async function uploadFile(params: UploadFileParams): Promise<UploadFileResult> {
   if (!s3Client) {
     throw new Error('S3 is not enabled');
@@ -134,13 +127,11 @@ export async function uploadFile(params: UploadFileParams): Promise<UploadFileRe
 
   const {file, filename, contentType, projectId} = params;
 
-  // Generate a unique key for the file
   const timestamp = Date.now();
   const randomString = crypto.randomBytes(8).toString('hex');
   const extension = filename.split('.').pop();
-  const key = `${projectId}/${timestamp}-${randomString}.${extension}`;
+  const key = `${KEY_PREFIX}${projectId}/${timestamp}-${randomString}.${extension}`;
 
-  // Upload to S3/Minio
   await s3Client.send(
     new PutObjectCommand({
       Bucket: S3_BUCKET,
@@ -150,15 +141,11 @@ export async function uploadFile(params: UploadFileParams): Promise<UploadFileRe
     }),
   );
 
-  // Construct public URL
   const url = `${S3_PUBLIC_URL}/${key}`;
 
   return {url, key};
 }
 
-/**
- * Check if S3 is enabled and configured
- */
 export function isS3Enabled(): boolean {
   return S3_ENABLED;
 }

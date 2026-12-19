@@ -1,550 +1,349 @@
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  Checkbox,
-  ConfirmDialog,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  EmptyState,
-  IconSpinner,
-  Input,
-} from '@plunk/ui';
-import type {Campaign, Template} from '@plunk/db';
-import {CampaignStatus} from '@plunk/db';
-import {CampaignSchemas} from '@plunk/shared';
-import type {PaginatedResponse} from '@plunk/types';
-import {
-  getCoreRowModel,
-  useReactTable,
-  type ColumnDef,
-  type RowSelectionState,
-  type SortingState,
-  type VisibilityState,
-} from '@tanstack/react-table';
+import {ARCHIVABLE_CAMPAIGN_STATUSES, type CampaignSchemas} from '@plunk/shared';
+import type {CampaignListItem, CampaignListResponse} from '@plunk/types';
+import {Button, DropdownMenuSeparator, EmptyState} from '@plunk/ui';
+import dayjs from 'dayjs';
+import {Archive, ArchiveRestore, Ban, Copy, Mail, Trash2} from 'lucide-react';
+import {NextSeo} from 'next-seo';
+import {useState} from 'react';
+import {toast} from 'sonner';
+
 import {DashboardLayout} from '../../components/DashboardLayout';
-import {TemplateSelectionDialog} from '../../components/TemplateSelectionDialog';
-import {CampaignSelectionDialog} from '../../components/CampaignSelectionDialog';
+import {DateTooltip} from '../../components/DateTooltip';
+import {BulkDeleteDialog, DeleteDialog} from '../../components/DeleteDialogs';
+import {PageHeader} from '../../components/PageHeader';
+import {CampaignAudience} from '../../components/campaigns/CampaignAudience';
+import {CAMPAIGN_STATUS_OPTIONS, CampaignStatusBadge} from '../../components/campaigns/CampaignStatusBadge';
+import {CancelCampaignDialog} from '../../components/campaigns/CancelCampaignDialog';
+import {CreateCampaignMenu} from '../../components/campaigns/CreateCampaignMenu';
+import {StartFromDialog} from '../../components/campaigns/StartFromDialog';
 import {
   BulkActionBar,
-  DataTable,
-  DataTableColumnHeader,
-  DataTableFacetedFilter,
-  DataTableFilter,
-  DataTableViewOptions,
-  DataTableViewSwitcher,
-  NoResultsState,
-  isDataTableView,
-  type DataTableColumnMeta,
-  type DataTableView,
+  FilterPill,
+  ListCard,
+  ListCardTitle,
+  type ListColumn,
+  ListNameCell,
+  ListResults,
+  ListToolbar,
+  RowMenu,
+  RowMenuItem,
+  usePagedList,
 } from '../../components/data-table';
-import {useShiftClickSelection} from '../../lib/hooks/useShiftClickSelection';
-import {network} from '../../lib/network';
-import {formatRelativeTime} from '../../lib/dateUtils';
-import {Ban, Calendar, ChevronDown, Copy, Edit, FileText, Mail, Plus, RefreshCw, Search, Trash2, X} from 'lucide-react';
-import {NextSeo} from 'next-seo';
-import Link from 'next/link';
-import {useRouter} from 'next/router';
-import {useEffect, useMemo, useState} from 'react';
-import {toast} from 'sonner';
-import useSWR from 'swr';
-import dayjs from 'dayjs';
-import {useColumnVisibility} from '../../lib/hooks/useColumnVisibility';
-import {usePersistentState} from '../../lib/hooks/usePersistentState';
+import type {CampaignSourceKind} from '../../lib/campaignSource';
+import {formatCount, formatPercent, formatRelativeTime, pluralize} from '../../lib/format';
+import {errorText, network} from '../../lib/network';
 
-type StatusFilter = 'ALL' | 'DRAFT' | 'SCHEDULED' | 'SENDING' | 'SENT' | 'CANCELLED';
+const rate = (count: number, of: number) => (of > 0 ? (count / of) * 100 : 0);
 
-const VIEW_STORAGE_KEY = 'plunk:campaigns:view';
-const COLUMNS_STORAGE_KEY = 'plunk:campaigns:columns';
+const NO_SUBJECT = <span className="italic text-neutral-400">No subject</span>;
 
-// Name + Actions are locked-visible (see lockedColumnIds below). `select` is
-// also locked. Everything starts visible.
-const DEFAULT_COLUMN_VISIBILITY: VisibilityState = {
-  select: true,
-  name: true,
-  subject: true,
-  status: true,
-  recipients: true,
-  updatedAt: true,
-  actions: true,
-};
+/**
+ * The one date that matters for the campaign's state: when it went out, when it will, or when
+ * the draft was last touched. `updatedAt` alone says little once a campaign has been sent.
+ */
+function CampaignTiming({campaign, className}: {campaign: CampaignListItem; className?: string}) {
+  let label: string;
+  let date: Date | string;
+  switch (campaign.status) {
+    case 'SCHEDULED':
+      date = campaign.scheduledFor ?? campaign.updatedAt;
+      label = `Sends ${dayjs(date).format(dayjs(date).isSame(dayjs(), 'year') ? 'MMM D, HH:mm' : 'MMM D YYYY, HH:mm')}`;
+      break;
+    case 'SENDING':
+      date = campaign.sentAt ?? campaign.updatedAt;
+      label = 'Sending now';
+      break;
+    case 'SENT':
+      date = campaign.sentAt ?? campaign.updatedAt;
+      label = `Sent ${formatRelativeTime(date)}`;
+      break;
+    case 'CANCELLED':
+      date = campaign.updatedAt;
+      label = `Cancelled ${formatRelativeTime(date)}`;
+      break;
+    default:
+      date = campaign.updatedAt;
+      label = `Edited ${formatRelativeTime(date)}`;
+  }
+  return (
+    <DateTooltip date={date} className={className}>
+      {label}
+    </DateTooltip>
+  );
+}
 
-// Fixed-value options for the Status column's faceted filter (table view) and
-// the existing card-view pill row. Single source of truth for both.
-const STATUS_OPTIONS: ReadonlyArray<Exclude<StatusFilter, 'ALL'>> = [
-  'DRAFT',
-  'SCHEDULED',
-  'SENDING',
-  'SENT',
-  'CANCELLED',
+/**
+ * The card's figures, per state. Sent campaigns get the full funnel; anything not yet sent shows
+ * how many it will reach, and a campaign going out shows its progress.
+ */
+function CampaignCardStats({campaign}: {campaign: CampaignListItem}) {
+  const stat = (value: string, label: string) => (
+    <span>
+      <strong className="font-semibold text-neutral-900 tabular-nums">{value}</strong>
+      <span className="text-neutral-400 ml-1 text-xs">{label}</span>
+    </span>
+  );
+  const divider = <span className="h-3 w-px bg-neutral-200" aria-hidden="true" />;
+
+  if (campaign.status === 'SENDING') {
+    const pct = rate(campaign.sentCount, campaign.totalRecipients);
+    return (
+      <div className="mt-4 text-sm">
+        <div className="flex items-baseline justify-between">
+          {stat(formatPercent(pct, 0), 'sent')}
+          <span className="text-xs text-neutral-400 tabular-nums">
+            {formatCount(campaign.sentCount)} of {formatCount(campaign.totalRecipients)}
+          </span>
+        </div>
+        <div className="mt-1.5 h-1 rounded-full bg-neutral-100">
+          <div className="h-1 rounded-full bg-neutral-900 transition-[width]" style={{width: `${pct}%`}} />
+        </div>
+      </div>
+    );
+  }
+
+  if (campaign.status === 'SENT' || (campaign.status === 'CANCELLED' && campaign.sentCount > 0)) {
+    return (
+      <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
+        {stat(formatCount(campaign.sentCount), 'sent')}
+        {divider}
+        {stat(formatPercent(rate(campaign.openedCount, campaign.sentCount)), 'opened')}
+        {divider}
+        {stat(formatPercent(rate(campaign.clickedCount, campaign.sentCount)), 'clicked')}
+      </div>
+    );
+  }
+
+  if (campaign.totalRecipients === 0) return null;
+  return (
+    <div className="mt-4 text-sm">
+      {stat(
+        formatCount(campaign.totalRecipients),
+        campaign.status === 'CANCELLED' ? 'recipients' : 'estimated recipients',
+      )}
+    </div>
+  );
+}
+
+/** Rate over sent, with the raw count under it. Nothing to show until something has been sent. */
+function MetricCell({value, of, decimals = 1}: {value: number; of: number; decimals?: number}) {
+  if (of === 0) return <span className="text-sm text-neutral-300">—</span>;
+  return (
+    <div className="text-sm tabular-nums">
+      <span className="font-semibold text-neutral-900">{formatPercent(rate(value, of), decimals)}</span>
+      <span className="block text-xs text-neutral-400">{formatCount(value)}</span>
+    </div>
+  );
+}
+
+/** Recipient figure per state: who it reached once sent, who it will reach before that. */
+function Recipients({campaign}: {campaign: CampaignListItem}) {
+  if (campaign.status === 'SENDING') {
+    const pct = rate(campaign.sentCount, campaign.totalRecipients);
+    return (
+      <div className="ml-auto w-24 text-sm tabular-nums">
+        <span className="font-semibold text-neutral-900">{formatPercent(pct, 0)}</span>
+        <span className="text-xs text-neutral-400"> sent</span>
+        <div className="mt-1 h-1 rounded-full bg-neutral-100">
+          <div className="h-1 rounded-full bg-neutral-900" style={{width: `${pct}%`}} />
+        </div>
+      </div>
+    );
+  }
+  const count = campaign.status === 'SENT' ? campaign.sentCount : campaign.totalRecipients;
+  if (count === 0) return <span className="text-sm text-neutral-300">—</span>;
+  return (
+    <span
+      className={
+        'text-sm tabular-nums ' + (campaign.status === 'SENT' ? 'font-semibold text-neutral-900' : 'text-neutral-500')
+      }
+      title={campaign.status === 'SENT' ? undefined : 'Estimated, counted when the campaign sends'}
+    >
+      {formatCount(count)}
+    </span>
+  );
+}
+
+// Only the columns the API can sort by have an accessor.
+const COLUMNS: ListColumn<CampaignListItem>[] = [
+  {
+    id: 'name',
+    accessorKey: 'name',
+    header: 'Name',
+    enableHiding: false,
+    meta: {cellClassName: 'max-w-[18rem]'},
+    cell: ({row: {original: campaign}}) => (
+      <ListNameCell href={`/campaigns/${campaign.id}`} name={campaign.name} detail={campaign.subject || NO_SUBJECT} />
+    ),
+  },
+  {
+    id: 'status',
+    header: 'Status',
+    cell: ({row}) => <CampaignStatusBadge status={row.original.status} />,
+  },
+  {
+    id: 'audience',
+    header: 'Audience',
+    meta: {cellClassName: 'max-w-[12rem]'},
+    cell: ({row}) => <CampaignAudience campaign={row.original} className="max-w-full text-sm" />,
+  },
+  {
+    id: 'sent',
+    header: 'Recipients',
+    meta: {align: 'right'},
+    cell: ({row}) => <Recipients campaign={row.original} />,
+  },
+  {
+    id: 'opened',
+    header: 'Opened',
+    meta: {align: 'right'},
+    cell: ({row}) => <MetricCell value={row.original.openedCount} of={row.original.sentCount} />,
+  },
+  {
+    id: 'clicked',
+    header: 'Clicked',
+    meta: {align: 'right'},
+    cell: ({row}) => <MetricCell value={row.original.clickedCount} of={row.original.sentCount} />,
+  },
+  {
+    id: 'bounced',
+    header: 'Bounced',
+    meta: {align: 'right'},
+    cell: ({row}) => <MetricCell value={row.original.bouncedCount} of={row.original.sentCount} />,
+  },
+  {
+    id: 'complained',
+    header: 'Complaints',
+    meta: {align: 'right'},
+    // Two decimals: complaint thresholds sit around 0.1%, which one decimal would flatten.
+    cell: ({row}) => <MetricCell value={row.original.complainedCount} of={row.original.sentCount} decimals={2} />,
+  },
+  {
+    id: 'when',
+    header: 'Date',
+    cell: ({row}) => <CampaignTiming campaign={row.original} className="text-sm text-neutral-500" />,
+  },
 ];
 
-const statusBadgeConfig: Record<CampaignStatus, {label: string; variant: 'neutral' | 'default' | 'success'}> = {
-  DRAFT: {label: 'Draft', variant: 'neutral'},
-  SCHEDULED: {label: 'Scheduled', variant: 'default'},
-  SENDING: {label: 'Sending', variant: 'default'},
-  SENT: {label: 'Sent', variant: 'success'},
-  CANCELLED: {label: 'Cancelled', variant: 'neutral'},
-};
-
-const getStatusBadge = (status: CampaignStatus) => {
-  const {label, variant} = statusBadgeConfig[status];
-  return (
-    <Badge variant={variant} className="shrink-0">
-      {label}
-    </Badge>
-  );
-};
+// Opt-in from the Columns menu; the detail page already breaks them down, and most scans of the
+// list are about engagement.
+const DEFAULT_VISIBILITY = {bounced: false, complained: false};
 
 export default function CampaignsPage() {
-  const router = useRouter();
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [searchInput, setSearchInput] = useState('');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
-  const [showCancelDialog, setShowCancelDialog] = useState(false);
-  const [campaignToCancel, setCampaignToCancel] = useState<string | null>(null);
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [campaignToDelete, setCampaignToDelete] = useState<string | null>(null);
-  const [showBulkDeleteDialog, setShowBulkDeleteDialog] = useState(false);
-  const [bulkDeleteStatus, setBulkDeleteStatus] = useState<'idle' | 'loading'>('idle');
-  const [showTemplateDialog, setShowTemplateDialog] = useState(false);
-  const [showCampaignDialog, setShowCampaignDialog] = useState(false);
-  const [view, setView] = usePersistentState<DataTableView>(VIEW_STORAGE_KEY, 'card', isDataTableView);
+  const [status, setStatus] = useState<string | null>(null);
+  // Deliberately not persisted, unlike the view and column preferences: an archive scope you
+  // don't remember entering looks like a project that lost its campaigns.
+  const [showArchived, setShowArchived] = useState(false);
+  const [startFrom, setStartFrom] = useState<CampaignSourceKind>('template');
+  const [startFromOpen, setStartFromOpen] = useState(false);
+  const [cancelling, setCancelling] = useState<CampaignListItem | null>(null);
+  const [deleting, setDeleting] = useState<CampaignListItem | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkArchiving, setBulkArchiving] = useState(false);
 
-  // Tanstack table state.
-  const [sorting, setSorting] = useState<SortingState>([]);
-  const [columnVisibility, setColumnVisibility] = useColumnVisibility(COLUMNS_STORAGE_KEY, DEFAULT_COLUMN_VISIBILITY);
-  // Row-selection state drives the BulkActionBar above the table.
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-
-  // Build the sort query string from tanstack state. The backend is
-  // authoritative (`?sort=<field>&dir=asc|desc`); without those params it falls
-  // back to its default order. manualSorting is on, so the client only mirrors.
-  const sortParam = sorting[0]?.id ?? '';
-  const dirParam = sorting[0] ? (sorting[0].desc ? 'desc' : 'asc') : '';
-
-  const {data, mutate, isLoading} = useSWR<PaginatedResponse<Campaign>>(
-    `/campaigns?page=${page}&pageSize=20${search ? `&search=${encodeURIComponent(search)}` : ''}${
-      statusFilter !== 'ALL' ? `&status=${statusFilter}` : ''
-    }${sortParam ? `&sort=${sortParam}&dir=${dirParam}` : ''}`,
-    {revalidateOnFocus: false},
-  );
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(searchInput);
-      setPage(1);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  // Clear row selection whenever the visible data set changes (page, search,
-  // status filter). Selections only make sense for currently-visible rows —
-  // keeping a stale selection across pagination would let the user bulk-delete
-  // campaigns they can no longer see.
-  useEffect(() => {
-    setRowSelection({});
-  }, [page, search, statusFilter]);
-
-  const handleCancel = async () => {
-    if (!campaignToCancel) return;
-
-    try {
-      await network.fetch('POST', `/campaigns/${campaignToCancel}/cancel`);
-      toast.success('Campaign cancelled successfully');
-      void mutate();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to cancel campaign');
-    } finally {
-      setCampaignToCancel(null);
-    }
-  };
-
-  const handleDuplicate = async (campaignId: string) => {
-    try {
-      await network.fetch('POST', `/campaigns/${campaignId}/duplicate`);
-      toast.success('Campaign duplicated successfully');
-      void mutate();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to duplicate campaign');
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!campaignToDelete) return;
-
-    try {
-      await network.fetch('DELETE', `/campaigns/${campaignToDelete}`);
-      toast.success('Campaign deleted successfully');
-      void mutate();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to delete campaign');
-    } finally {
-      setCampaignToDelete(null);
-    }
-  };
-
-  const selectedIds = useMemo(() => Object.keys(rowSelection).filter(id => rowSelection[id]), [rowSelection]);
-
-  const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return;
-    setBulkDeleteStatus('loading');
-    try {
-      const result = await network.fetch<{deleted?: number}, typeof CampaignSchemas.bulkUpdate>(
-        'POST',
-        '/campaigns/bulk-update',
-        {
-          ids: selectedIds,
-          delete: true,
-        },
-      );
-      const count = result?.deleted ?? selectedIds.length;
-      toast.success(`${count} campaign${count === 1 ? '' : 's'} deleted`);
-      setRowSelection({});
-      void mutate();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to delete campaigns');
-    } finally {
-      // ConfirmDialog closes itself after onConfirm resolves.
-      setBulkDeleteStatus('idle');
-    }
-  };
-
-  const handleSelectTemplate = (
-    template: Template,
-    selectedFields: {
-      subject: boolean;
-      body: boolean;
-      from: boolean;
-      fromName: boolean;
-      replyTo: boolean;
-    },
-  ) => {
-    // Navigate to create page with template data as query params
-    const query: Record<string, string> = {
-      name: `${template.name}`,
-    };
-
-    // Only include templateId if body is selected (needed to fetch body content)
-    if (selectedFields.body) {
-      query.templateId = template.id;
-    }
-
-    // Add selected fields to query params
-    if (selectedFields.subject) {
-      query.subject = template.subject;
-    }
-    if (selectedFields.from) {
-      query.from = template.from;
-    }
-    if (selectedFields.fromName && template.fromName) {
-      query.fromName = template.fromName;
-    }
-    if (selectedFields.replyTo && template.replyTo) {
-      query.replyTo = template.replyTo;
-    }
-
-    void router.push({
-      pathname: '/campaigns/create',
-      query,
-    });
-  };
-
-  const handleSelectCampaign = (
-    campaign: Campaign,
-    selectedFields: {
-      subject: boolean;
-      body: boolean;
-      from: boolean;
-      fromName: boolean;
-      replyTo: boolean;
-      audience: boolean;
-    },
-  ) => {
-    // Navigate to create page with campaign data as query params
-    const query: Record<string, string> = {
-      name: `${campaign.name}`,
-    };
-
-    // Only include campaignId if body is selected (needed to fetch body content)
-    if (selectedFields.body) {
-      query.campaignId = campaign.id;
-    }
-
-    // Add selected fields to query params
-    if (selectedFields.subject) {
-      query.subject = campaign.subject;
-    }
-    if (selectedFields.from) {
-      query.from = campaign.from;
-    }
-    if (selectedFields.fromName && campaign.fromName) {
-      query.fromName = campaign.fromName;
-    }
-    if (selectedFields.replyTo && campaign.replyTo) {
-      query.replyTo = campaign.replyTo;
-    }
-    if (selectedFields.audience) {
-      query.audienceType = campaign.audienceType;
-      if (campaign.segmentId) {
-        query.segmentId = campaign.segmentId;
-      }
-    }
-
-    void router.push({
-      pathname: '/campaigns/create',
-      query,
-    });
-  };
-
-  // Recipients/delivered summary mirroring what each card surfaces, condensed
-  // into a single cell appropriate per status.
-  const recipientSummary = (campaign: Campaign) => {
-    const deliveryPct =
-      campaign.totalRecipients > 0 ? (campaign.sentCount / campaign.totalRecipients) * 100 : 0;
-    const openRate = campaign.sentCount > 0 ? (campaign.openedCount / campaign.sentCount) * 100 : 0;
-
-    switch (campaign.status) {
-      case 'SENT':
-        return (
-          <span className="text-sm text-neutral-700">
-            <strong className="font-semibold text-neutral-900">{campaign.sentCount.toLocaleString()}</strong>
-            <span className="text-neutral-400 ml-1 text-xs">sent</span>
-            <span className="text-neutral-300 mx-1.5">·</span>
-            <strong className="font-semibold text-neutral-900">{openRate.toFixed(1)}%</strong>
-            <span className="text-neutral-400 ml-1 text-xs">opens</span>
-          </span>
-        );
-      case 'SENDING':
-        return (
-          <span className="text-sm text-neutral-700">
-            <strong className="font-semibold text-neutral-900">{deliveryPct.toFixed(0)}%</strong>
-            <span className="text-neutral-400 ml-1 text-xs">delivered</span>
-          </span>
-        );
-      default:
-        return (
-          <span className="text-sm text-neutral-700">
-            <strong className="font-semibold text-neutral-900">{campaign.totalRecipients.toLocaleString()}</strong>
-            <span className="text-neutral-400 ml-1 text-xs">recipients</span>
-          </span>
-        );
-    }
-  };
-
-  const columns = useMemo<Array<ColumnDef<Campaign, unknown>>>(
-    () => [
-      {
-        id: 'select',
-        enableSorting: false,
-        enableHiding: false, // Selection column is locked-visible.
-        meta: {label: 'Select', headClassName: 'w-10', cellClassName: 'w-10'} satisfies DataTableColumnMeta,
-        header: ({table}) => (
-          <Checkbox
-            aria-label="Select all rows on this page"
-            checked={
-              table.getIsAllPageRowsSelected()
-                ? true
-                : table.getIsSomePageRowsSelected()
-                  ? 'indeterminate'
-                  : false
-            }
-            onCheckedChange={value => table.toggleAllPageRowsSelected(!!value)}
-          />
-        ),
-        cell: ({row}) => (
-          <Checkbox
-            aria-label={`Select ${row.original.name}`}
-            checked={row.getIsSelected()}
-            // Capture shift-key state before the toggle, then apply range
-            // selection on change (see useShiftClickSelection below).
-            onClick={e => {
-              e.stopPropagation();
-              shiftSelect.onClick(e);
-            }}
-            onCheckedChange={value => shiftSelect.onCheckedChange(row, value)}
-          />
-        ),
-      },
-      {
-        id: 'name',
-        accessorKey: 'name',
-        enableHiding: false, // Name column is locked-visible.
-        meta: {label: 'Name'} satisfies DataTableColumnMeta,
-        header: ({column}) => <DataTableColumnHeader column={column}>Name</DataTableColumnHeader>,
-        cell: ({row}) => (
-          <Link
-            href={`/campaigns/${row.original.id}`}
-            className="text-sm font-medium text-neutral-900 hover:text-neutral-700 focus-visible:outline-none focus-visible:underline"
-          >
-            {row.original.name}
-          </Link>
-        ),
-      },
-      {
-        id: 'subject',
-        accessorKey: 'subject',
-        enableSorting: false, // No backend sort field for subject.
-        meta: {label: 'Subject', cellClassName: 'max-w-xs'} satisfies DataTableColumnMeta,
-        header: ({column}) => <DataTableColumnHeader column={column}>Subject</DataTableColumnHeader>,
-        cell: ({row}) => (
-          <p className="text-sm text-neutral-700 truncate" title={row.original.subject}>
-            {row.original.subject}
-          </p>
-        ),
-      },
-      {
-        id: 'status',
-        accessorKey: 'status',
-        enableSorting: false, // Status is faceted-filtered, not sorted.
-        meta: {label: 'Status'} satisfies DataTableColumnMeta,
-        header: ({column}) => (
-          <DataTableColumnHeader
-            column={column}
-            filter={
-              <DataTableFacetedFilter
-                title="Status"
-                multiple={false}
-                options={STATUS_OPTIONS.map(s => ({value: s, label: statusBadgeConfig[s].label}))}
-                selected={statusFilter === 'ALL' ? [] : [statusFilter]}
-                onChange={next => {
-                  setStatusFilter((next[0] as StatusFilter) ?? 'ALL');
-                  setPage(1);
-                }}
-              />
-            }
-          >
-            Status
-          </DataTableColumnHeader>
-        ),
-        cell: ({row}) => getStatusBadge(row.original.status),
-      },
-      {
-        id: 'recipients',
-        enableSorting: false, // No backend sort field for computed counts.
-        meta: {label: 'Recipients'} satisfies DataTableColumnMeta,
-        header: ({column}) => <DataTableColumnHeader column={column}>Recipients</DataTableColumnHeader>,
-        cell: ({row}) => recipientSummary(row.original),
-      },
-      {
-        id: 'updatedAt',
-        accessorKey: 'updatedAt',
-        // ISO-string values sort ascending on first click by default; flip so
-        // the first click on "Updated" surfaces the most recently edited rows.
-        sortDescFirst: true,
-        meta: {label: 'Updated'} satisfies DataTableColumnMeta,
-        header: ({column}) => <DataTableColumnHeader column={column}>Updated</DataTableColumnHeader>,
-        cell: ({row}) => (
-          <div className="group relative inline-block cursor-help text-sm text-neutral-500 whitespace-nowrap">
-            {formatRelativeTime(row.original.updatedAt)}
-            <div className="hidden group-hover:block absolute z-10 w-48 p-2 bg-neutral-900 text-white text-xs rounded shadow-md bottom-full left-1/2 transform -translate-x-1/2 mb-1 whitespace-nowrap">
-              {dayjs(row.original.updatedAt).format('DD MMMM YYYY, hh:mm')}
-            </div>
-          </div>
-        ),
-      },
-      {
-        id: 'actions',
-        enableSorting: false,
-        enableHiding: false, // Actions column is locked-visible.
-        meta: {label: 'Actions', headClassName: 'text-right', cellClassName: 'text-right'} satisfies DataTableColumnMeta,
-        header: () => <span className="flex justify-end">Actions</span>,
-        cell: ({row}) => (
-          <div className="flex items-center justify-end gap-1">
-            <Button
-              asChild
-              variant="ghost"
-              size="sm"
-              title={row.original.status === 'DRAFT' ? 'Edit campaign' : 'View campaign'}
-            >
-              <Link
-                href={`/campaigns/${row.original.id}`}
-                aria-label={row.original.status === 'DRAFT' ? 'Edit campaign' : 'View campaign'}
-              >
-                <Edit className="h-4 w-4" />
-              </Link>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              title="Duplicate campaign"
-              aria-label="Duplicate campaign"
-              onClick={() => handleDuplicate(row.original.id)}
-            >
-              <Copy className="h-4 w-4" />
-            </Button>
-            {row.original.status === 'DRAFT' && (
-              <Button
-                variant="ghost"
-                size="sm"
-                title="Delete campaign"
-                aria-label="Delete campaign"
-                onClick={() => {
-                  setCampaignToDelete(row.original.id);
-                  setShowDeleteDialog(true);
-                }}
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
+  // Delete is for drafts only, cancel for campaigns that are scheduled or going out.
+  const rowActions = (campaign: CampaignListItem) => {
+    const canCancel = campaign.status === 'SCHEDULED' || campaign.status === 'SENDING';
+    return (
+      <RowMenu label={campaign.name}>
+        {campaign.archived ? (
+          <RowMenuItem icon={ArchiveRestore} onSelect={() => void setArchived(campaign.id, false)}>
+            Restore
+          </RowMenuItem>
+        ) : (
+          <>
+            <RowMenuItem icon={Copy} onSelect={() => void duplicate(campaign.id)}>
+              Duplicate
+            </RowMenuItem>
+            {ARCHIVABLE_CAMPAIGN_STATUSES.includes(campaign.status) && (
+              <RowMenuItem icon={Archive} onSelect={() => void setArchived(campaign.id, true)}>
+                Archive
+              </RowMenuItem>
             )}
-            {(row.original.status === 'SCHEDULED' || row.original.status === 'SENDING') && (
-              <Button
-                variant="ghost"
-                size="sm"
-                title="Cancel campaign"
-                aria-label="Cancel campaign"
-                onClick={() => {
-                  setCampaignToCancel(row.original.id);
-                  setShowCancelDialog(true);
-                }}
-              >
-                <Ban className="h-4 w-4" />
-              </Button>
+            {(campaign.status === 'DRAFT' || canCancel) && <DropdownMenuSeparator />}
+            {campaign.status === 'DRAFT' && (
+              <RowMenuItem icon={Trash2} destructive onSelect={() => setDeleting(campaign)}>
+                Delete
+              </RowMenuItem>
             )}
-          </div>
-        ),
-      },
-    ],
-    // Re-creating columns on every render is cheap and avoids stale-closure bugs
-    // for the statusFilter-driven facet and cancel/delete/duplicate handlers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [statusFilter],
-  );
+            {canCancel && (
+              <RowMenuItem icon={Ban} destructive onSelect={() => setCancelling(campaign)}>
+                {campaign.status === 'SCHEDULED' ? 'Stop' : 'Cancel sending'}
+              </RowMenuItem>
+            )}
+          </>
+        )}
+      </RowMenu>
+    );
+  };
 
-  const table = useReactTable<Campaign>({
-    data: data?.data ?? [],
-    columns,
-    state: {sorting, columnVisibility, rowSelection},
-    onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
-    onRowSelectionChange: setRowSelection,
-    enableRowSelection: true,
-    enableMultiSort: false,
-    manualSorting: true, // Backend handles sorting; client just exposes ?sort=&dir=.
-    getCoreRowModel: getCoreRowModel(),
-    getRowId: row => row.id,
+  const list = usePagedList<CampaignListItem, CampaignListResponse>({
+    name: 'campaigns',
+    endpoint: '/campaigns',
+    params: {status, archived: showArchived ? 'true' : null},
+    columns: COLUMNS,
+    defaultVisibility: DEFAULT_VISIBILITY,
+    rowLabel: campaign => campaign.name,
+    rowActions,
   });
 
-  // Range (shift-click) selection for the checkbox column.
-  const shiftSelect = useShiftClickSelection(table);
+  const archivedCount = list.data?.archivedCount ?? 0;
 
-  const hasData = data && data.data.length > 0;
+  async function duplicate(campaignId: string) {
+    try {
+      await network.fetch('POST', `/campaigns/${campaignId}/duplicate`);
+      toast.success('Campaign duplicated');
+      list.refresh();
+    } catch (error) {
+      toast.error(errorText(error, 'Couldn’t duplicate the campaign. Try again.'));
+    }
+  }
 
-  // Whether any search/facet filter is currently narrowing the list. Drives the
-  // "no results vs first-run empty" distinction below.
-  const hasActiveFilters = search !== '' || statusFilter !== 'ALL';
+  // No confirmation dialog on purpose: archiving destroys nothing and the undo action on the
+  // toast reverses it in one click, which is a cheaper recovery than a modal on every archive.
+  async function setArchived(campaignId: string, archived: boolean) {
+    try {
+      await network.fetch('POST', `/campaigns/${campaignId}/${archived ? 'archive' : 'unarchive'}`);
+      if (archived) {
+        toast.success('Campaign archived', {
+          action: {label: 'Undo', onClick: () => void setArchived(campaignId, false)},
+        });
+      } else {
+        toast.success('Campaign restored');
+      }
+      list.refresh();
+    } catch (error) {
+      toast.error(errorText(error, `Couldn’t ${archived ? 'archive' : 'restore'} the campaign. Try again.`));
+    }
+  }
 
-  // Reset everything that can hide rows (search + status + pagination) so the
-  // user can recover from a filter combination that matched nothing.
+  async function setSelectedArchived(archived: boolean) {
+    setBulkArchiving(true);
+    try {
+      const {updated} = await network.fetch<{updated: number}, typeof CampaignSchemas.bulkUpdate>(
+        'POST',
+        '/campaigns/bulk-update',
+        {ids: list.selectedIds, archived},
+      );
+      toast.success(`${pluralize(updated, 'campaign')} ${archived ? 'archived' : 'restored'}`);
+      list.refresh();
+    } catch (error) {
+      toast.error(errorText(error, `Couldn’t ${archived ? 'archive' : 'restore'} those campaigns. Try again.`));
+    } finally {
+      setBulkArchiving(false);
+    }
+  }
+
+  const openStartFrom = (source: CampaignSourceKind) => {
+    setStartFrom(source);
+    setStartFromOpen(true);
+  };
+
+  // The archive is a scope, not a filter: clearing the filters stays inside it.
+  const isFiltered = list.search.value !== '' || status !== null;
   const clearFilters = () => {
-    setSearchInput('');
-    setSearch('');
-    setStatusFilter('ALL');
-    setPage(1);
+    list.search.clear();
+    setStatus(null);
   };
 
   return (
@@ -552,439 +351,154 @@ export default function CampaignsPage() {
       <NextSeo title="Campaigns" />
       <DashboardLayout>
         <div className="space-y-6">
-          {/* Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Campaigns</h1>
-              <p className="text-neutral-500 mt-2 text-sm sm:text-base">
-                Send one-time email broadcasts to your contacts. {data?.total ? `${data.total} total campaigns` : ''}
-              </p>
-            </div>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button className="w-full sm:w-auto">
-                  <Plus className="h-4 w-4" />
-                  <span className="hidden sm:inline">Create Campaign</span>
-                  <span className="sm:hidden">Create</span>
-                  <ChevronDown className="h-4 w-4 ml-1" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-80">
-                <DropdownMenuItem asChild className="py-3 cursor-pointer">
-                  <Link href="/campaigns/create" className="flex items-start gap-3">
-                    <Mail className="h-4 w-4 mt-0.5 text-neutral-700" />
-                    <div className="flex flex-col gap-0.5 flex-1">
-                      <span className="font-medium text-sm">Empty Campaign</span>
-                      <span className="text-xs text-neutral-500 leading-snug">
-                        Start from scratch with a blank canvas
-                      </span>
-                    </div>
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setShowTemplateDialog(true)} className="py-3 cursor-pointer">
-                  <div className="flex items-start gap-3">
-                    <FileText className="h-4 w-4 mt-0.5 text-neutral-700" />
-                    <div className="flex flex-col gap-0.5 flex-1">
-                      <span className="font-medium text-sm">From Template</span>
-                      <span className="text-xs text-neutral-500 leading-snug">
-                        Use an existing template as a starting point
-                      </span>
-                    </div>
-                  </div>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => setShowCampaignDialog(true)} className="py-3 cursor-pointer">
-                  <div className="flex items-start gap-3">
-                    <RefreshCw className="h-4 w-4 mt-0.5 text-neutral-700" />
-                    <div className="flex flex-col gap-0.5 flex-1">
-                      <span className="font-medium text-sm">From Previous Campaign</span>
-                      <span className="text-xs text-neutral-500 leading-snug">
-                        Copy content and settings from an existing campaign
-                      </span>
-                    </div>
-                  </div>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <PageHeader
+            title="Campaigns"
+            description={
+              <>
+                One-off emails sent to a list of contacts.{' '}
+                {list.data?.total ? `${formatCount(list.data.total)} total` : ''}
+              </>
+            }
+          >
+            <CreateCampaignMenu onStartFrom={openStartFrom} className="w-full sm:w-auto" />
+          </PageHeader>
 
-          {/* Control row. One aligned cluster of 32px-tall controls:
-              - Search input: always present (both views).
-              - Status filter: CARD VIEW ONLY, as a toolbar dropdown matching the
-                Columns selector. In table view the Status filter lives in the
-                column header facet instead (same shared menu body).
-              - Columns selector: TABLE VIEW ONLY.
-              - A hairline divider separates the data controls (filter/columns)
-                from the layout control (view switcher). */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
-              <Input
-                type="text"
-                placeholder="Search campaigns..."
-                value={searchInput}
-                onChange={e => setSearchInput(e.target.value)}
-                className="pl-10 pr-10 h-8 text-xs"
-              />
-              {searchInput && (
-                <button
-                  type="button"
-                  aria-label="Clear search"
-                  onClick={() => {
-                    setSearchInput('');
-                    setSearch('');
-                    setPage(1);
-                  }}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 transition-colors"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {view === 'card' && (
-                <DataTableFilter
-                  title="Status"
-                  multiple={false}
-                  options={STATUS_OPTIONS.map(s => ({value: s, label: statusBadgeConfig[s].label}))}
-                  selected={statusFilter === 'ALL' ? [] : [statusFilter]}
-                  onChange={next => {
-                    setStatusFilter((next[0] as StatusFilter) ?? 'ALL');
-                    setPage(1);
-                  }}
-                />
-              )}
-              {view === 'table' && (
-                <DataTableViewOptions table={table} lockedColumnIds={['select', 'name', 'actions']} />
-              )}
-              <span className="hidden sm:block h-5 w-px bg-neutral-200" aria-hidden="true" />
-              <DataTableViewSwitcher view={view} onChange={setView} />
-            </div>
-          </div>
-
-          {/* Bulk action bar — table view only (the selection column lives
-              there). Wires the delete action; the children slot stays open for
-              future bulk operations. */}
-          {view === 'table' && (
-            <BulkActionBar selectedCount={selectedIds.length} itemNoun="campaign" onClear={() => setRowSelection({})}>
+          <ListToolbar list={list} search={list.search} placeholder="Search campaigns…">
+            <FilterPill
+              title="Status"
+              multiple={false}
+              options={CAMPAIGN_STATUS_OPTIONS}
+              selected={status ? [status] : []}
+              onChange={([next]) => setStatus(next ?? null)}
+            />
+            {/* Hidden until the project has archived something, so a list that never uses the
+                feature pays no chrome for it. */}
+            {(archivedCount > 0 || showArchived) && (
               <Button
                 type="button"
-                variant="destructive"
+                variant="outline"
                 size="sm"
-                onClick={() => setShowBulkDeleteDialog(true)}
-                disabled={bulkDeleteStatus === 'loading'}
+                aria-pressed={showArchived}
+                title={showArchived ? 'Back to active campaigns' : 'Show archived campaigns'}
+                onClick={() => setShowArchived(!showArchived)}
+                className={'gap-1.5 ' + (showArchived ? 'bg-neutral-100 border-neutral-300' : '')}
               >
-                <Trash2 className="h-4 w-4" />
-                Delete selected
+                <Archive className="text-neutral-500" />
+                Archived
+                {!showArchived && <span className="text-neutral-500 tabular-nums">{formatCount(archivedCount)}</span>}
               </Button>
+            )}
+          </ListToolbar>
+
+          {/* One text row rather than a banner card: the toggle above already carries the state,
+              this makes it unmissable and offers the exit. */}
+          {showArchived && (
+            <div className="flex items-center gap-2 text-sm text-neutral-500">
+              <span>Showing archived campaigns.</span>
+              <button
+                type="button"
+                onClick={() => setShowArchived(false)}
+                className="font-medium text-neutral-900 underline underline-offset-2 hover:text-neutral-600 transition-colors"
+              >
+                Back to active
+              </button>
+            </div>
+          )}
+
+          {list.view === 'table' && (
+            <BulkActionBar selectedCount={list.selectedIds.length} itemNoun="campaign" onClear={list.clearSelection}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void setSelectedArchived(!showArchived)}
+                disabled={bulkArchiving}
+              >
+                {showArchived ? <ArchiveRestore /> : <Archive />}
+                {showArchived ? 'Restore selected' : 'Archive selected'}
+              </Button>
+              {!showArchived && (
+                <Button type="button" variant="destructive" size="sm" onClick={() => setBulkDeleting(true)}>
+                  <Trash2 />
+                  Delete selected
+                </Button>
+              )}
             </BulkActionBar>
           )}
 
-          {/* Campaigns */}
-          <div className="space-y-4">
-            {isLoading ? (
-              <Card>
-                <CardContent className="pt-6">
-                  <div className="flex items-center justify-center py-12">
-                    <IconSpinner />
+          <ListResults
+            list={list}
+            icon={Mail}
+            itemNoun="campaigns"
+            onClearFilters={isFiltered ? clearFilters : undefined}
+            empty={
+              showArchived ? (
+                <EmptyState
+                  icon={Archive}
+                  title="No archived campaigns"
+                  description="Archiving hides a campaign from your list without deleting it. Its stats stay available."
+                  action={
+                    <Button variant="outline" onClick={() => setShowArchived(false)}>
+                      Back to active
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  icon={Mail}
+                  title="No campaigns yet"
+                  description="Send one-off emails to groups of contacts."
+                  action={<CreateCampaignMenu onStartFrom={openStartFrom} />}
+                />
+              )
+            }
+            renderCard={campaign => (
+              <ListCard
+                key={campaign.id}
+                href={`/campaigns/${campaign.id}`}
+                label={`Open ${campaign.name}`}
+                footer={
+                  <div className="flex min-w-0 items-center gap-3">
+                    <CampaignAudience campaign={campaign} className="text-neutral-400" />
+                    <span className="h-3 w-px shrink-0 bg-neutral-200" aria-hidden="true" />
+                    <CampaignTiming campaign={campaign} />
                   </div>
-                </CardContent>
-              </Card>
-            ) : !hasData ? (
-              <Card>
-                <CardContent>
-                  {hasActiveFilters ? (
-                    // Items exist, but the active search/status filters matched
-                    // none — offer a one-click recovery.
-                    <NoResultsState icon={Mail} itemNoun="campaigns" onClear={clearFilters} />
-                  ) : (
-                    // Genuinely empty project — first-run state.
-                    <EmptyState
-                      icon={Mail}
-                      title="No campaigns yet"
-                      description="Send one-off emails to groups of contacts."
-                      action={
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button>
-                              <Plus className="h-4 w-4" />
-                              Create Campaign
-                              <ChevronDown className="h-4 w-4 ml-1" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="center" className="w-80">
-                            <DropdownMenuItem asChild className="py-3 cursor-pointer">
-                              <Link href="/campaigns/create" className="flex items-start gap-3">
-                                <Mail className="h-4 w-4 mt-0.5 text-neutral-700" />
-                                <div className="flex flex-col gap-0.5 flex-1">
-                                  <span className="font-medium text-sm">Empty Campaign</span>
-                                  <span className="text-xs text-neutral-500 leading-snug">
-                                    Start from scratch with a blank canvas
-                                  </span>
-                                </div>
-                              </Link>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => setShowTemplateDialog(true)} className="py-3 cursor-pointer">
-                              <div className="flex items-start gap-3">
-                                <FileText className="h-4 w-4 mt-0.5 text-neutral-700" />
-                                <div className="flex flex-col gap-0.5 flex-1">
-                                  <span className="font-medium text-sm">From Template</span>
-                                  <span className="text-xs text-neutral-500 leading-snug">
-                                    Use an existing template as a starting point
-                                  </span>
-                                </div>
-                              </div>
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => setShowCampaignDialog(true)} className="py-3 cursor-pointer">
-                              <div className="flex items-start gap-3">
-                                <RefreshCw className="h-4 w-4 mt-0.5 text-neutral-700" />
-                                <div className="flex flex-col gap-0.5 flex-1">
-                                  <span className="font-medium text-sm">From Previous Campaign</span>
-                                  <span className="text-xs text-neutral-500 leading-snug">
-                                    Copy content and settings from an existing campaign
-                                  </span>
-                                </div>
-                              </div>
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      }
-                    />
-                  )}
-                </CardContent>
-              </Card>
-            ) : view === 'card' ? (
-              <>
-                {/* Card List View — unchanged from before. */}
-                {data?.data.map(campaign => {
-                  const openRate = campaign.sentCount > 0 ? (campaign.openedCount / campaign.sentCount) * 100 : 0;
-                  const clickRate = campaign.sentCount > 0 ? (campaign.clickedCount / campaign.sentCount) * 100 : 0;
-                  const deliveryPct =
-                    campaign.totalRecipients > 0 ? (campaign.sentCount / campaign.totalRecipients) * 100 : 0;
-
-                  return (
-                    <Card key={campaign.id} className="transition-colors hover:border-neutral-300 flex flex-col [&:has([data-card-link]:focus-visible)]:ring-2 [&:has([data-card-link]:focus-visible)]:ring-ring [&:has([data-card-link]:focus-visible)]:ring-offset-2">
-                      <Link
-                        href={`/campaigns/${campaign.id}`}
-                        data-card-link=""
-                        className="flex-1 block p-6 pb-4 hover:bg-neutral-50/50 transition-colors rounded-t-xl focus-visible:outline-none"
-                        aria-label={`Open ${campaign.name}`}
-                      >
-                        <div className="flex items-start justify-between gap-3 mb-3">
-                          <h3 className="font-semibold text-neutral-900 leading-snug truncate">{campaign.name}</h3>
-                          {getStatusBadge(campaign.status)}
-                        </div>
-
-                        <div className="flex items-center gap-3 text-sm flex-wrap">
-                          {campaign.status === 'DRAFT' && (
-                            <>
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{campaign.totalRecipients.toLocaleString()}</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">estimated recipients</span>
-                              </span>
-                            </>
-                          )}
-                          {campaign.status === 'SCHEDULED' && (
-                            <>
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{campaign.totalRecipients.toLocaleString()}</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">recipients</span>
-                              </span>
-                              {campaign.scheduledFor && (
-                                <>
-                                  <span className="h-3 w-px bg-neutral-200" />
-                                  <span className="text-xs text-neutral-500">
-                                    Sending {dayjs(campaign.scheduledFor).format('MMM D, YYYY [at] h:mm A')}
-                                  </span>
-                                </>
-                              )}
-                            </>
-                          )}
-                          {campaign.status === 'SENDING' && (
-                            <>
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{deliveryPct.toFixed(0)}%</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">delivered</span>
-                              </span>
-                              <span className="h-3 w-px bg-neutral-200" />
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{openRate.toFixed(1)}%</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">opens</span>
-                              </span>
-                            </>
-                          )}
-                          {campaign.status === 'SENT' && (
-                            <>
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{campaign.sentCount.toLocaleString()}</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">sent</span>
-                              </span>
-                              <span className="h-3 w-px bg-neutral-200" />
-                              <span>
-                                <strong className="font-semibold text-neutral-900">{openRate.toFixed(1)}%</strong>
-                                <span className="text-neutral-400 ml-1 text-xs">opens</span>
-                              </span>
-                              {clickRate > 0 && (
-                                <>
-                                  <span className="h-3 w-px bg-neutral-200" />
-                                  <span>
-                                    <strong className="font-semibold text-neutral-900">{clickRate.toFixed(1)}%</strong>
-                                    <span className="text-neutral-400 ml-1 text-xs">clicks</span>
-                                  </span>
-                                </>
-                              )}
-                            </>
-                          )}
-                          {campaign.status === 'CANCELLED' && (
-                            <span>
-                              <strong className="font-semibold text-neutral-900">{campaign.totalRecipients.toLocaleString()}</strong>
-                              <span className="text-neutral-400 ml-1 text-xs">recipients</span>
-                            </span>
-                          )}
-                        </div>
-                      </Link>
-
-                      <div className="px-6 py-3 border-t border-neutral-100 flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 text-xs text-neutral-400">
-                          <Calendar className="h-3 w-3" />
-                          <div className="group relative inline-block cursor-help">
-                            <span>Updated {formatRelativeTime(campaign.updatedAt)}</span>
-                            <div className="hidden group-hover:block absolute z-10 w-48 p-2 bg-neutral-900 text-white text-xs rounded shadow-md bottom-full left-0 mb-1 whitespace-nowrap">
-                              {dayjs(campaign.updatedAt).format('DD MMMM YYYY, hh:mm')}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Button asChild variant="ghost" size="sm" title={campaign.status === 'DRAFT' ? 'Edit campaign' : 'View campaign'}>
-                            <Link href={`/campaigns/${campaign.id}`} aria-label={campaign.status === 'DRAFT' ? 'Edit campaign' : 'View campaign'}><Edit className="h-4 w-4" /></Link>
-                          </Button>
-                          <Button variant="ghost" size="sm" title="Duplicate campaign" onClick={() => handleDuplicate(campaign.id)}>
-                            <Copy className="h-4 w-4" />
-                          </Button>
-                          {campaign.status === 'DRAFT' && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Delete campaign"
-                              onClick={() => {
-                                setCampaignToDelete(campaign.id);
-                                setShowDeleteDialog(true);
-                              }}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          )}
-                          {(campaign.status === 'SCHEDULED' || campaign.status === 'SENDING') && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Cancel campaign"
-                              onClick={() => {
-                                setCampaignToCancel(campaign.id);
-                                setShowCancelDialog(true);
-                              }}
-                            >
-                              <Ban className="h-4 w-4" />
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    </Card>
-                  );
-                })}
-
-                {/* Pagination */}
-                {data && data.totalPages > 1 && (
-                  <div className="flex justify-center gap-2">
-                    <Button variant="outline" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
-                      Previous
-                    </Button>
-                    <span className="flex items-center px-4 text-sm text-neutral-600">
-                      Page {page} of {data.totalPages}
-                    </span>
-                    <Button
-                      variant="outline"
-                      onClick={() => setPage(p => Math.min(data.totalPages, p + 1))}
-                      disabled={page === data.totalPages}
-                    >
-                      Next
-                    </Button>
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                {/* Table View (tanstack-driven) */}
-                <Card>
-                  <CardContent className="p-0">
-                    <DataTable table={table} />
-                  </CardContent>
-                </Card>
-
-                {/* Pagination */}
-                {data && data.totalPages > 1 && (
-                  <div className="flex justify-center gap-2">
-                    <Button variant="outline" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>
-                      Previous
-                    </Button>
-                    <span className="flex items-center px-4 text-sm text-neutral-600">
-                      Page {page} of {data.totalPages}
-                    </span>
-                    <Button
-                      variant="outline"
-                      onClick={() => setPage(p => Math.min(data.totalPages, p + 1))}
-                      disabled={page === data.totalPages}
-                    >
-                      Next
-                    </Button>
-                  </div>
-                )}
-              </>
+                }
+                actions={rowActions(campaign)}
+              >
+                <ListCardTitle
+                  title={campaign.name}
+                  badge={<CampaignStatusBadge status={campaign.status} />}
+                  detail={campaign.subject || NO_SUBJECT}
+                />
+                <CampaignCardStats campaign={campaign} />
+              </ListCard>
             )}
-          </div>
+          />
         </div>
 
-        <ConfirmDialog
-          open={showCancelDialog}
-          onOpenChange={setShowCancelDialog}
-          onConfirm={handleCancel}
-          title="Cancel Campaign"
-          description="Are you sure you want to cancel this campaign?"
-          confirmText="Cancel Campaign"
-          variant="destructive"
+        <CancelCampaignDialog
+          campaign={cancelling}
+          // As old as the last load, so only ever too low: a campaign that had sent shows the
+          // permanent-cancel warning, the one this dialog must not leave out.
+          sentCount={cancelling?.sentCount ?? 0}
+          onClose={() => setCancelling(null)}
+          onCancelled={list.refresh}
         />
-
-        <ConfirmDialog
-          open={showDeleteDialog}
-          onOpenChange={setShowDeleteDialog}
-          onConfirm={handleDelete}
-          title="Delete Campaign"
-          description="Are you sure you want to delete this draft campaign? This action cannot be undone."
-          confirmText="Delete Campaign"
-          variant="destructive"
+        <DeleteDialog
+          kind="campaign"
+          item={deleting && {id: deleting.id, label: deleting.name}}
+          onClose={() => setDeleting(null)}
+          onDeleted={list.refresh}
         />
-
-        <ConfirmDialog
-          open={showBulkDeleteDialog}
-          onOpenChange={setShowBulkDeleteDialog}
-          onConfirm={handleBulkDelete}
-          title={`Delete ${selectedIds.length} campaign${selectedIds.length === 1 ? '' : 's'}`}
-          description="Are you sure you want to delete the selected campaigns? This action cannot be undone. Only draft campaigns can be deleted — selecting a non-draft campaign will block the operation."
-          confirmText="Delete"
-          variant="destructive"
-          status={bulkDeleteStatus}
+        <BulkDeleteDialog
+          kind="campaign"
+          ids={list.selectedIds}
+          open={bulkDeleting}
+          onOpenChange={setBulkDeleting}
+          onDeleted={list.refresh}
         />
-
-        <TemplateSelectionDialog
-          open={showTemplateDialog}
-          onOpenChange={setShowTemplateDialog}
-          onSelectTemplate={handleSelectTemplate}
-        />
-
-        <CampaignSelectionDialog
-          open={showCampaignDialog}
-          onOpenChange={setShowCampaignDialog}
-          onSelectCampaign={handleSelectCampaign}
-        />
+        <StartFromDialog kind={startFrom} open={startFromOpen} onOpenChange={setStartFromOpen} />
       </DashboardLayout>
     </>
   );

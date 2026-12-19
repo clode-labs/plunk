@@ -5,32 +5,20 @@ import type {ReactNode} from 'react';
 interface DataTableColumnHeaderProps<TData, TValue> {
   column: Column<TData, TValue>;
   children: ReactNode;
-  /** Align the header content (defaults to `left`). */
-  align?: 'left' | 'right' | 'center';
-  /**
-   * Optional slot rendered next to the sort control — used for the per-column
-   * faceted filter (`DataTableFacetedFilter`). Table-view-only.
-   */
-  filter?: ReactNode;
+  align?: 'right';
 }
-
-const alignClass = (align: 'left' | 'right' | 'center') =>
-  align === 'right' ? 'justify-end' : align === 'center' ? 'justify-center' : 'justify-start';
 
 /**
  * Sortable column header for the tanstack-driven `DataTable`, following the
  * shadcn data-table convention but adapted to Plunk's primitives. Clicking the
  * label cycles asc → desc → unsorted with chevron indicators; the surrounding
  * `<th>` is responsible for the `aria-sort` attribute (see `DataTable`).
- *
- * An optional `filter` slot lets fixed-value columns (e.g. Type) render a
- * faceted dropdown right in the header — the table-view-only Excel-style filter.
+ * Filtering lives in the toolbar (`FilterPill`), not in headers.
  */
 export function DataTableColumnHeader<TData, TValue>({
   column,
   children,
-  align = 'left',
-  filter,
+  align,
 }: DataTableColumnHeaderProps<TData, TValue>) {
   const canSort = column.getCanSort();
   const sorted = column.getIsSorted();
@@ -69,10 +57,5 @@ export function DataTableColumnHeader<TData, TValue>({
     <span className={labelTypeClass}>{children}</span>
   );
 
-  return (
-    <span className={`inline-flex items-center gap-1.5 ${alignClass(align)}`}>
-      {label}
-      {filter}
-    </span>
-  );
+  return <span className={`inline-flex items-center gap-1.5 ${align === 'right' ? 'justify-end' : 'justify-start'}`}>{label}</span>;
 }

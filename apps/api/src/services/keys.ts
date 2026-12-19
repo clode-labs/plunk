@@ -18,6 +18,23 @@ export const Keys = {
     passwordResetRateLimit(email: string): string {
       return `auth:password_reset_rate:${email}`;
     },
+    passwordChangeRateLimit(userId: string): string {
+      return `auth:password_change_rate:${userId}`;
+    },
+    /** A login that passed the password and still owes a second factor. Hash of userId and attempts. */
+    mfaChallenge(challenge: string): string {
+      return `auth:mfa_challenge:${challenge}`;
+    },
+    /** Failed second-factor attempts per user, across every login challenge and settings action. */
+    mfaAttempts(userId: string): string {
+      return `auth:mfa_attempts:${userId}`;
+    },
+  },
+  RateLimit: {
+    /** Per-project token bucket for an API endpoint group. See middleware/rateLimit.ts. */
+    bucket(name: string, projectId: string): string {
+      return `ratelimit:${name}:${projectId}`;
+    },
   },
   Domain: {
     id(id: string): string {
@@ -25,6 +42,10 @@ export const Keys = {
     },
     project(projectId: string): string {
       return `domain:project:${projectId}`;
+    },
+    /** DKIM, MAIL FROM and DMARC status of every domain in a project. */
+    authentication(projectId: string): string {
+      return `domain:authentication:${projectId}`;
     },
     verifiedEmail(domainId: string): string {
       return `domain:verified_email:${domainId}`;
@@ -43,10 +64,32 @@ export const Keys = {
     limitEmail(projectId: string, sourceType: string, year: number, month: string): string {
       return `billing:limit_email:${projectId}:${sourceType}:${year}-${month}`;
     },
+    /**
+     * Emails actually sent this month, incremented at send and never decremented. The usage
+     * count above is recomputed from Email rows, which deleting contacts or resetting the
+     * project removes; this is the floor that deletion cannot lower.
+     */
+    sent(projectId: string, sourceType: string, year: number, month: string): string {
+      return `billing:sent:${projectId}:${sourceType}:${year}-${month}`;
+    },
   },
   Security: {
     rates(projectId: string): string {
       return `security:${projectId}:rates`;
+    },
+    deliverability(projectId: string): string {
+      return `security:${projectId}:deliverability`;
+    },
+    /**
+     * Hash of `sent`, `bounces` and `complaints` for one project in one clock hour (`hour` is
+     * epoch hours). Survives deletion of the Email rows the rates are otherwise counted from.
+     */
+    counters(projectId: string, hour: number): string {
+      return `security:${projectId}:counters:${hour}`;
+    },
+    /** Set once a bounce or complaint for this SES message has been counted, so SNS redeliveries are not. */
+    suppressionCounted(messageId: string, metric: string): string {
+      return `security:counted:${metric}:${messageId}`;
     },
   },
   Activity: {
@@ -58,19 +101,14 @@ export const Keys = {
     },
   },
   Analytics: {
-    timeseries(projectId: string, startDate: string, endDate: string): string {
-      return `analytics:timeseries:${projectId}:${startDate}:${endDate}`;
-    },
-    campaignStats(projectId: string, startDate: string, endDate: string): string {
-      return `analytics:campaignStats:${projectId}:${startDate}:${endDate}`;
-    },
-    topEvents(projectId: string, limit: number, startDate: string, endDate: string): string {
-      return `analytics:topEvents:${projectId}:${limit}:${startDate}:${endDate}`;
+    query(projectId: string, kind: string, params: string): string {
+      return `analytics:${kind}:${projectId}:${params}`;
     },
   },
   Workflow: {
+    /** The project's enabled event triggers, as `{id, eventName}`. Rename on a shape change: old entries outlive a deploy. */
     enabled(projectId: string): string {
-      return `workflows:enabled:${projectId}`;
+      return `workflows:triggers:${projectId}`;
     },
   },
   Membership: {
@@ -87,15 +125,67 @@ export const Keys = {
       return `membership:owner:${projectId}`;
     },
   },
+  Campaign: {
+    /**
+     * Emails sent so far in an in-flight campaign.
+     *
+     * Held in Redis rather than incremented on the campaign row: the send path runs
+     * once per recipient at a concurrency derived from the SES quota, and every one
+     * of those writes would contend for the same row and leave a dead tuple behind.
+     * `Campaign.sentCount` is written once, when the send finalizes.
+     */
+    sentProgress(campaignId: string): string {
+      return `campaign:sent_progress:${campaignId}`;
+    },
+
+    /**
+     * Set of campaigns whose materialized counters are behind their email rows.
+     *
+     * One set for the whole install rather than a key per campaign: the sweep needs to
+     * find the campaigns that changed without scanning the keyspace, and SADD of an id
+     * that is already a member is free. Membership is the only state -- what changed and
+     * how much is re-derived by counting the emails, so a duplicate add costs nothing and
+     * a lost one is corrected by the next event on that campaign.
+     */
+    statsDirty(): string {
+      return 'campaign:stats_dirty';
+    },
+  },
+  Contact: {
+    /**
+     * Sorted set of the `Contact.data` keys a project uses, scored by when each was first
+     * seen. Contact writes add to it, so a new field is offered immediately; the background
+     * scan prunes keys no contact carries any more. See ContactFieldService.
+     */
+    fieldKeys(projectId: string): string {
+      return `contact:field_keys:${projectId}`;
+    },
+
+    /** Coverage and type per data key, as measured by the last background scan. */
+    fieldStats(projectId: string): string {
+      return `contact:field_stats:${projectId}`;
+    },
+  },
   Project: {
     id(id: string): string {
       return `project:id:${id}`;
     },
-    secret(key: string): string {
-      return `project:secret:${key}`;
-    },
     public(key: string): string {
       return `project:public:${key}`;
+    },
+  },
+  ApiKey: {
+    /** What authentication needs about a secret key, by the key's sha256. Never the plaintext key. */
+    hash(hash: string): string {
+      return `apikey:${hash}`;
+    },
+    /** Set for 5 minutes after lastUsedAt is written, so it is written at most that often. */
+    used(id: string): string {
+      return `apikey:used:${id}`;
+    },
+    /** A dashboard session that recently answered a second-factor prompt, by sha256 of its token. */
+    stepUp(sessionHash: string): string {
+      return `stepup:${sessionHash}`;
     },
   },
 } as const;

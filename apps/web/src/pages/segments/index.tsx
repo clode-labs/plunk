@@ -1,238 +1,242 @@
-import {
-  Alert,
-  AlertDescription,
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  ConfirmDialog,
-  IconSpinner,
-  Input,
-} from '@plunk/ui';
 import type {Segment} from '@plunk/db';
-import type {FilterCondition} from '@plunk/types';
-import {EmptyState} from '@plunk/ui';
-import {DashboardLayout} from '../../components/DashboardLayout';
-import {network} from '../../lib/network';
-import {formatRelativeTime} from '../../lib/dateUtils';
-import {AlertTriangle, Calendar, Edit, Filter, Plus, Search, Trash2, X} from 'lucide-react';
+import {Button, cn, EmptyState} from '@plunk/ui';
+import type {SortingState} from '@tanstack/react-table';
+import {Filter, Plus, RefreshCw, Trash2} from 'lucide-react';
 import {NextSeo} from 'next-seo';
 import Link from 'next/link';
 import {useMemo, useState} from 'react';
-import {toast} from 'sonner';
-import useSWR from 'swr';
-import dayjs from 'dayjs';
 
-// Helper function to count total filters in a condition
-function countFiltersInCondition(condition: unknown): number {
-  if (!condition || typeof condition !== 'object') return 0;
+import {DashboardLayout} from '../../components/DashboardLayout';
+import {DateTooltip} from '../../components/DateTooltip';
+import {DeleteDialog} from '../../components/DeleteDialogs';
+import {PageHeader} from '../../components/PageHeader';
+import {SegmentRuleSummary, segmentRuleText} from '../../components/segments/SegmentRuleSummary';
+import {
+  FilterPill,
+  ListCard,
+  type ListColumn,
+  ListNameCell,
+  ListResults,
+  ListToolbar,
+  useListSearch,
+  useListTable,
+} from '../../components/data-table';
+import {SegmentTypeBadge} from '../../components/segments/SegmentTypeBadge';
+import {formatCount, formatRelativeTime} from '../../lib/format';
+import {useSegments} from '../../lib/hooks/useSegments';
 
-  const cond = condition as FilterCondition;
-  if (!cond.groups || !Array.isArray(cond.groups)) return 0;
+const TYPE_OPTIONS = [
+  {value: 'DYNAMIC', label: 'Dynamic'},
+  {value: 'STATIC', label: 'Static'},
+];
 
-  return cond.groups.reduce((total, group) => {
-    let count = group.filters?.length || 0;
-    // Recursively count nested conditions
-    if (group.conditions) {
-      count += countFiltersInCondition(group.conditions);
-    }
-    return total + count;
-  }, 0);
+// The count job rewrites every segment's memberCount on a schedule, which bumps `updatedAt`.
+// So `updatedAt` is effectively "last recalculated" and is labelled that way.
+function RefreshedAt({date, className}: {date: Date | string; className?: string}) {
+  return (
+    <DateTooltip
+      date={date}
+      note="Member count recalculated"
+      className={cn('inline-flex items-center gap-1.5', className)}
+    >
+      <RefreshCw className="h-3 w-3 shrink-0" />
+      Refreshed {formatRelativeTime(date)}
+    </DateTooltip>
+  );
 }
 
+/** Resolves "member of segment" filters to names. The list holds every segment in the project. */
+function useSegmentNames() {
+  const {data: segments} = useSegments();
+  return useMemo(() => new Map((segments ?? []).map(s => [s.id, s.name])), [segments]);
+}
+
+function Rules({segment, maxRules}: {segment: Segment; maxRules?: number}) {
+  const segmentNames = useSegmentNames();
+  if (segment.type === 'STATIC') return <p className="text-xs text-neutral-500">Contacts added by hand</p>;
+  return <SegmentRuleSummary condition={segment.condition} segmentNames={segmentNames} maxRules={maxRules} />;
+}
+
+const COLUMNS: ListColumn<Segment>[] = [
+  {
+    id: 'name',
+    accessorKey: 'name',
+    header: 'Name',
+    enableHiding: false,
+    meta: {cellClassName: 'max-w-[16rem]'},
+    cell: ({row: {original: segment}}) => (
+      <ListNameCell href={`/segments/${segment.id}`} name={segment.name} detail={segment.description} />
+    ),
+  },
+  {
+    id: 'rules',
+    header: 'Rules',
+    cell: ({row}) => <Rules segment={row.original} maxRules={2} />,
+  },
+  {
+    id: 'type',
+    header: 'Type',
+    cell: ({row}) => <SegmentTypeBadge type={row.original.type} />,
+  },
+  {
+    id: 'memberCount',
+    accessorKey: 'memberCount',
+    header: 'Members',
+    sortDescFirst: true,
+    meta: {align: 'right'},
+    cell: ({row}) => (
+      <span className="text-sm font-semibold tabular-nums text-neutral-900">
+        {formatCount(row.original.memberCount)}
+      </span>
+    ),
+  },
+  {
+    id: 'updatedAt',
+    accessorKey: 'updatedAt',
+    header: 'Refreshed',
+    sortDescFirst: true,
+    cell: ({row}) => <RefreshedAt date={row.original.updatedAt} className="text-sm text-neutral-500" />,
+  },
+];
+
 export default function SegmentsPage() {
-  // Limit to 50 segments to avoid loading thousands into the browser
-  const {
-    data: segments,
-    mutate,
-    isLoading,
-  } = useSWR<Segment[]>('/segments', {
-    revalidateOnFocus: false,
+  const {data: segments, mutate, isLoading} = useSegments();
+  const segmentNames = useSegmentNames();
+  const search = useListSearch();
+  const [type, setType] = useState<string | null>(null);
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const [deleting, setDeleting] = useState<Segment | null>(null);
+
+  // Every segment is already loaded, so this doesn't wait for the pause in typing.
+  const query = search.input.trim().toLowerCase();
+  const rows = useMemo(
+    () =>
+      (segments ?? []).filter(s => {
+        if (type && s.type !== type) return false;
+        // Rules are searchable too, so "plan" finds every segment that filters on plan.
+        return [s.name, s.description ?? '', segmentRuleText(s.condition, segmentNames)].some(text =>
+          text.toLowerCase().includes(query),
+        );
+      }),
+    [segments, query, type, segmentNames],
+  );
+
+  const rowActions = (segment: Segment) => (
+    <Button
+      variant="ghost"
+      size="sm"
+      title="Delete segment"
+      aria-label={`Delete ${segment.name}`}
+      onClick={() => setDeleting(segment)}
+    >
+      <Trash2 />
+    </Button>
+  );
+
+  const list = useListTable<Segment>({
+    name: 'segments',
+    columns: COLUMNS,
+    rowLabel: segment => segment.name,
+    rowActions,
+    rows,
+    sorting,
+    onSortingChange: setSorting,
+    sortRows: true,
   });
 
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
-  const [segmentToDelete, setSegmentToDelete] = useState<string | null>(null);
-  const [searchInput, setSearchInput] = useState('');
-
-  // Show warning if there are many segments
-  const showLimitWarning = segments && segments.length >= 50;
-
-  const filteredSegments = useMemo(() => {
-    if (!segments || !searchInput.trim()) return segments;
-    const q = searchInput.toLowerCase();
-    return segments.filter(s => s.name.toLowerCase().includes(q) || s.description?.toLowerCase().includes(q));
-  }, [segments, searchInput]);
-
-  const handleDelete = async () => {
-    if (!segmentToDelete) return;
-
-    try {
-      await network.fetch('DELETE', `/segments/${segmentToDelete}`);
-      toast.success('Segment deleted successfully');
-      void mutate();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to delete segment');
-    } finally {
-      setSegmentToDelete(null);
-    }
+  const isFiltered = query !== '' || type !== null;
+  const clearFilters = () => {
+    search.clear();
+    setType(null);
   };
+
+  const createButton = (
+    <Button asChild className="w-full sm:w-auto">
+      <Link href="/segments/new">
+        <Plus />
+        Create segment
+      </Link>
+    </Button>
+  );
 
   return (
     <>
       <NextSeo title="Segments" />
       <DashboardLayout>
         <div className="space-y-6">
-          {/* Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Segments</h1>
-              <p className="text-neutral-500 mt-2 text-sm sm:text-base">
-                Create dynamic audience groups based on contact attributes and behaviors
-              </p>
-            </div>
-            <Button asChild className="w-full sm:w-auto">
-              <Link href="/segments/new">
-                <Plus className="h-4 w-4" />
-                <span className="hidden sm:inline">Create Segment</span>
-                <span className="sm:hidden">Create</span>
-              </Link>
-            </Button>
-          </div>
+          <PageHeader
+            title="Segments"
+            description={
+              <>
+                Groups of contacts, defined by filters or picked by hand.{' '}
+                {segments?.length ? `${formatCount(segments.length)} total` : ''}
+              </>
+            }
+          >
+            {createButton}
+          </PageHeader>
 
-          {/* Search */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
-            <Input
-              type="text"
-              placeholder="Search segments..."
-              value={searchInput}
-              onChange={e => setSearchInput(e.target.value)}
-              className="pl-10 pr-10"
+          <ListToolbar list={list} search={search} placeholder="Search by name or rule…">
+            <FilterPill
+              title="Type"
+              multiple={false}
+              options={TYPE_OPTIONS}
+              selected={type ? [type] : []}
+              onChange={([next]) => setType(next ?? null)}
             />
-            {searchInput && (
-              <button
-                type="button"
-                aria-label="Clear search"
-                onClick={() => setSearchInput('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 transition-colors"
+          </ListToolbar>
+
+          <ListResults
+            list={{...list, isLoading}}
+            icon={Filter}
+            itemNoun="segments"
+            onClearFilters={isFiltered ? clearFilters : undefined}
+            empty={
+              <EmptyState
+                icon={Filter}
+                title="No segments yet"
+                description="Group contacts by attributes to target specific audiences."
+                action={createButton}
+              />
+            }
+            renderCard={segment => (
+              <ListCard
+                key={segment.id}
+                href={`/segments/${segment.id}`}
+                label={`Open ${segment.name}`}
+                footer={<RefreshedAt date={segment.updatedAt} />}
+                actions={rowActions(segment)}
               >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          {/* Warning if too many segments */}
-          {showLimitWarning && (
-            <Alert variant="default">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertDescription>
-                Showing first {segments?.length} segments. Consider archiving old segments to improve performance.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {/* Segments Grid */}
-          {isLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <IconSpinner />
-            </div>
-          ) : filteredSegments?.length === 0 ? (
-            <Card>
-              <CardContent>
-                <EmptyState
-                  icon={Filter}
-                  title={searchInput ? 'No segments match' : 'No segments yet'}
-                  description={searchInput ? 'Try a different search term.' : 'Group contacts by attributes to target specific audiences.'}
-                  action={
-                    !searchInput ? (
-                      <Button asChild>
-                        <Link href="/segments/new">
-                          <Plus className="h-4 w-4" />
-                          Create Segment
-                        </Link>
-                      </Button>
-                    ) : undefined
-                  }
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredSegments?.map(segment => {
-                const isDynamic = (segment as unknown as {type: string}).type !== 'STATIC';
-                const filterCount = isDynamic ? countFiltersInCondition(segment.condition) : 0;
-                return (
-                  <Card key={segment.id} className="transition-colors hover:border-neutral-300 flex flex-col [&:has([data-card-link]:focus-visible)]:ring-2 [&:has([data-card-link]:focus-visible)]:ring-ring [&:has([data-card-link]:focus-visible)]:ring-offset-2">
-                    <Link
-                      href={`/segments/${segment.id}`}
-                      data-card-link=""
-                      className="flex-1 block p-6 pb-4 hover:bg-neutral-50/50 transition-colors rounded-t-xl focus-visible:outline-none"
-                      aria-label={`Open ${segment.name}`}
-                    >
-                      <div className="flex items-start justify-between gap-3 mb-3">
-                        <h3 className="font-semibold text-neutral-900 leading-snug">{segment.name}</h3>
-                        <Badge variant={isDynamic ? 'default' : 'neutral'} className="shrink-0 mt-0.5">
-                          {isDynamic ? 'Dynamic' : 'Static'}
-                        </Badge>
-                      </div>
-                      <div className="flex items-center gap-4 text-sm">
-                        <span>
-                          <strong className="font-semibold text-neutral-900">{segment.memberCount.toLocaleString()}</strong>
-                          <span className="text-neutral-400 ml-1 text-xs">members</span>
-                        </span>
-                        {isDynamic && (
-                          <>
-                            <span className="h-3 w-px bg-neutral-200" />
-                            <span>
-                              <strong className="font-semibold text-neutral-900">{filterCount}</strong>
-                              <span className="text-neutral-400 ml-1 text-xs">filters</span>
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </Link>
-                    <div className="px-6 py-3 border-t border-neutral-100 flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs text-neutral-400">
-                        <Calendar className="h-3 w-3" />
-                        <div className="group relative inline-block cursor-help">
-                          <span>Updated {formatRelativeTime(segment.updatedAt)}</span>
-                          <div className="hidden group-hover:block absolute z-10 w-48 p-2 bg-neutral-900 text-white text-xs rounded shadow-md bottom-full left-0 mb-1 whitespace-nowrap">
-                            {dayjs(segment.updatedAt).format('DD MMMM YYYY, hh:mm')}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <Button asChild variant="ghost" size="sm" title="Edit segment">
-                          <Link href={`/segments/${segment.id}`} aria-label="Edit segment"><Edit className="h-4 w-4" /></Link>
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          title="Delete segment"
-                          onClick={() => {
-                            setSegmentToDelete(segment.id);
-                            setShowDeleteDialog(true);
-                          }}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
-                      </div>
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-semibold text-neutral-900 leading-snug truncate">{segment.name}</h3>
+                      {segment.type === 'STATIC' && <SegmentTypeBadge type="STATIC" />}
                     </div>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
+                    {segment.description && (
+                      <p className="mt-0.5 text-sm text-neutral-500 truncate">{segment.description}</p>
+                    )}
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-lg font-semibold leading-tight tabular-nums text-neutral-900">
+                      {formatCount(segment.memberCount)}
+                    </p>
+                    <p className="text-xs text-neutral-400">members</p>
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <Rules segment={segment} />
+                </div>
+              </ListCard>
+            )}
+          />
         </div>
 
-        <ConfirmDialog
-          open={showDeleteDialog}
-          onOpenChange={setShowDeleteDialog}
-          onConfirm={handleDelete}
-          title="Delete Segment"
-          description="Are you sure you want to delete this segment? This action cannot be undone."
-          confirmText="Delete"
-          variant="destructive"
+        <DeleteDialog
+          kind="segment"
+          item={deleting && {id: deleting.id, label: deleting.name}}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => void mutate()}
         />
       </DashboardLayout>
     </>
