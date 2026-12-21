@@ -9,14 +9,13 @@ echo "📦 Service: ${SERVICE:-all}"
 
 # Only run with SERVICE=all for nginx setup
 if [ "$SERVICE" != "all" ]; then
-    echo "⚠️  This nginx-enabled image only supports SERVICE=all"
-    echo "   For individual services, use the standard Plunk image"
+    echo "⚠️  This image runs every service together and only supports SERVICE=all"
     exit 1
 fi
 
 # Run database migrations
 echo "🗄️  Running database migrations..."
-# Call Prisma binary directly for fastest startup (avoids Yarn workspace resolution and npx overhead)
+# Call Prisma binary directly for fastest startup (avoids pnpm workspace resolution and npx overhead)
 # The Prisma client and schema are already available from the build
 if ! /app/node_modules/.bin/prisma migrate deploy --schema=/app/packages/db/prisma/schema.prisma; then
   echo ""
@@ -88,7 +87,7 @@ echo "📋 Starting services with PM2..."
 # DISABLE_SMTP / DISABLE_WIKI are set to "true". We disable SMTP because email
 # is sent via the SES API (the inbound SMTP relay is not used) and disable the
 # wiki because both bind privileged ports (465/587, 1000) that crash-loop when
-# the container runs as non-root (e.g. on EKS/Fargate). See issue #315.
+# the container runs as non-root (e.g. on EKS/Fargate). See useplunk/plunk#315.
 cat > /tmp/ecosystem.config.js << PMEOF
 const apps = [
     {

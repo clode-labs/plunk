@@ -1,0 +1,46 @@
+import {type PublicContact, SNOOZE_DURATIONS, type SnoozeDuration} from '@plunk/types';
+import type {Translator} from '@plunk/shared';
+
+/**
+ * Shared pieces of the recipient-facing snooze UI, used by both `/unsubscribe/[id]` and
+ * `/manage/[id]` so the two surfaces cannot drift apart in wording or ordering.
+ */
+
+/**
+ * The durations offered, in the order they are shown. Ordered shortest-first so the least
+ * drastic option is the one nearest the recipient's cursor.
+ */
+export const SNOOZE_OPTIONS: readonly SnoozeDuration[] = SNOOZE_DURATIONS;
+
+/** Label for a duration, from the contact's locale. */
+export function snoozeDurationLabel(translator: Translator, duration: SnoozeDuration): string {
+  return translator.t(`pages.snooze.duration_${duration}`);
+}
+
+/**
+ * Format a snooze end date for a recipient.
+ *
+ * Uses `Intl` in the contact's own language rather than a fixed pattern, because this date is
+ * the one piece of the page a recipient actually has to act on -- "11 March 2027" and
+ * "March 11, 2027" and "2027年3月11日" are the same day, and only one of them reads as a date
+ * to any given person. Falls back to the browser default if the language tag is unusable.
+ */
+export function formatSnoozeDate(value: PublicContact['snoozedUntil'], language: string): string {
+  if (!value) {
+    return '';
+  }
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+
+  const options: Intl.DateTimeFormatOptions = {year: 'numeric', month: 'long', day: 'numeric'};
+
+  try {
+    return new Intl.DateTimeFormat(language, options).format(date);
+  } catch {
+    return new Intl.DateTimeFormat(undefined, options).format(date);
+  }
+}

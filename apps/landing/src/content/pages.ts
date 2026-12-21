@@ -1,8 +1,11 @@
-export const MARKDOWN_PAGES: Record<string, string> = {
+import {CHANGELOG, formatDay, groupByMonth} from './changelog';
+import type {MarkdownSlug} from './markdown-slugs';
+
+export const MARKDOWN_PAGES: Record<MarkdownSlug, string> = {
   index: `# Plunk — The Open-Source Email Platform
 
 Transactional emails, marketing campaigns, and workflow automation — in one platform.
-Self-hostable, $0.001 per email, no contact limits.
+Self-hostable, €0.001 per email, no contact limits.
 
 [Get started free](https://next-app.useplunk.com/auth/signup) | [Read the docs](https://docs.useplunk.com)
 
@@ -12,7 +15,7 @@ Self-hostable, $0.001 per email, no contact limits.
 
 | Metric | Value |
 |--------|-------|
-| Price | $0.001 / email |
+| Price | €0.001 / email |
 | GitHub stars | 5,000+ |
 | Contacts | Unlimited, always free |
 | Setup time | < 5 minutes |
@@ -90,16 +93,16 @@ Every interaction flows into a single contact record — transactional, campaign
 
 ## Pricing comparison
 
-**Plunk: $0.001 / email**
+**Plunk: €0.001 / email**
 
 | Provider | Price / email |
 |----------|--------------|
-| Plunk | $0.001 |
+| Plunk | €0.001 |
 | Mailgun | $0.003 |
 | SendGrid | $0.002 |
 | Mailchimp | $0.004 |
 
-*Based on plans matching Plunk at 10,000 emails per month.*
+*Based on plans matching Plunk at 10,000 emails per month. Other providers' prices are as published in USD.*
 
 [Full pricing details](/pricing)
 
@@ -139,10 +142,10 @@ Yes. Plunk handles transactional emails — sign-ups, cancellations, plan change
 Yes. Plunk lets you send newsletters and broadcast emails to your full list or any segment.
 
 **What programming languages does Plunk support?**
-Any language capable of HTTP requests. Plunk provides a REST API plus SDKs for Node.js, Python, and more.
+Any language capable of HTTP requests. Plunk provides a REST API that works with any HTTP client, plus SMTP for frameworks that already send mail.
 
 **How much does Plunk cost?**
-Free plan includes 1,000 emails/month. Paid plan is $0.001 per email with no contact limits.
+Free plan includes 1,000 emails/month. Paid plan is €0.001 per email with no contact limits.
 
 ---
 
@@ -153,7 +156,7 @@ Start sending in 5 minutes. Free plan available. No contact limits, no surprises
 
   pricing: `# Plunk Pricing — Simple, Transparent
 
-Free plan: 1,000 emails/month. Paid plan: $0.001/email. Unlimited contacts, no hidden fees.
+Free plan: 1,000 emails/month. Paid plan: €0.001/email. Unlimited contacts, no hidden fees.
 
 ---
 
@@ -167,6 +170,8 @@ Includes:
 - Transactional emails
 - Workflow automation
 - Campaign broadcasts
+- Inbound email
+- Email validation
 - Custom domains
 - Click & open tracking
 - Unlimited contacts
@@ -178,7 +183,7 @@ Includes:
 
 ### Pay as you grow
 
-**$0.001 / email** — No base fee
+**€0.001 / email** — No base fee
 
 Includes everything in Free, plus:
 - No Plunk branding
@@ -198,8 +203,10 @@ No feature tiers, no add-ons, no surprises.
 | Transactional emails | API and SMTP delivery for receipts, password resets, and event-driven email. |
 | Workflow automation | Event-triggered sequences with delays, conditions, and branching logic. |
 | Campaign broadcasts | Send newsletters and announcements to your full list or a targeted segment. |
+| Inbound email | Receive email on your domain and get every message delivered to your app as a webhook. |
+| Email validation | Catch typos, disposable domains, and missing MX records before you send. |
 | Unlimited contacts | Store as many contacts as you need. Growing your list never costs more. |
-| Full API access | REST API with SDKs for Node.js, Python, and more. |
+| Full API access | REST API and SMTP, usable from any language. |
 | Custom domains | Send from your own domain with DKIM, SPF, and DMARC set up automatically. |
 | Audience segmentation | Dynamic segments built on behavior, attributes, and engagement data. |
 | Analytics & tracking | Opens, clicks, bounces, and unsubscribes. Real data, no guessing. |
@@ -248,7 +255,7 @@ Workflows are automated email sequences that trigger based on events in your app
 - **Re-engagement**: Win back inactive contacts automatically
 - **Lifecycle emails**: Upgrades, renewals, cancellations
 
-[Back to features](/features) | [Pricing](/pricing)
+[Home](/index.md) | [Pricing](/pricing)
 `,
 
   'features/segments': `# Dynamic Segments — Plunk
@@ -271,7 +278,7 @@ Segments are dynamic groups of contacts that update automatically as contact dat
 - **Combinable**: AND/OR logic for complex targeting
 - **Unlimited contacts**: No per-segment contact limits
 
-[Back to features](/features) | [Pricing](/pricing)
+[Home](/index.md) | [Pricing](/pricing)
 `,
 
   'features/inbound-email': `# Inbound Email — Plunk
@@ -289,16 +296,16 @@ Inbound email lets your application receive emails sent to your Plunk domain. Wh
 ## Capabilities
 
 - **Webhook delivery**: Parsed email payload posted to your endpoint
-- **Attachment handling**: Access attachments programmatically
+- **Security checks**: Spam, virus, SPF, DKIM and DMARC results on every message
 - **Custom addresses**: Route different addresses to different webhooks
-- **Reply detection**: Track email threads automatically
+- **Workflow triggers**: Start an automation from any inbound message
 
-[Back to features](/features) | [Pricing](/pricing)
+[Home](/index.md) | [Pricing](/pricing)
 `,
 
   'features/email-editor': `# Email Editor — Plunk
 
-Design beautiful emails with a drag-and-drop builder or write in Markdown.
+Design emails visually or write the HTML yourself, in one editor.
 
 [Get started free](https://next-app.useplunk.com/auth/signup)
 
@@ -306,17 +313,17 @@ Design beautiful emails with a drag-and-drop builder or write in Markdown.
 
 ## What is the email editor?
 
-Plunk's email editor lets you build professional emails without writing HTML. Choose from the visual drag-and-drop builder or write in Markdown — both export to responsive HTML email.
+Plunk's email editor opens every template two ways: as a visual page you type in, or as the HTML behind it. Switch at any time. Markup the visual editor can't show stays in code mode, so your code is never rewritten.
 
 ## Capabilities
 
-- **Drag-and-drop builder**: Compose layouts with blocks and columns
-- **Markdown mode**: Write in plain text, render as rich email
-- **Responsive**: Emails adapt to any screen size automatically
-- **Preview**: See how your email looks on desktop and mobile
-- **Reusable templates**: Save and reuse your designs
+- **Visual and HTML**: Switch any time without losing your markup
+- **Variables**: Pick a contact field from a list, with a fallback for when it is empty
+- **Preview as any contact**: See exactly what one person will receive
+- **Three screen widths**: Check desktop, tablet and mobile before sending
+- **Reusable templates**: The same template backs an API call, a workflow step and a campaign
 
-[Back to features](/features) | [Pricing](/pricing)
+[Home](/index.md) | [Pricing](/pricing)
 `,
 
   'features/smtp': `# SMTP — Plunk
@@ -338,8 +345,78 @@ Plunk provides SMTP credentials so you can send emails from any application or f
 - **Authentication**: Username and password from your Plunk project
 - **Compatible with**: Any language, framework, or tool that supports SMTP
 
-[Back to features](/features) | [Pricing](/pricing) | [Documentation](https://docs.useplunk.com)
+[Home](/index.md) | [Pricing](/pricing) | [Documentation](https://docs.useplunk.com)
 `,
+
+  'features/mcp': `# MCP Server — Plunk
+
+Connect Plunk to Claude, Cursor, and any Model Context Protocol client. Tools for transactional email, contacts, segments, campaigns, and workflows.
+
+[Get started free](https://next-app.useplunk.com/auth/signup) | [Documentation](https://docs.useplunk.com/mcp-server)
+
+---
+
+## Setup
+
+The server is published as \`@plunk/mcp\`. You need a secret key (\`sk_plunk_…\`). Create one in Settings → General → API keys, with only the permissions the agent needs.
+
+\`\`\`bash
+claude mcp add plunk --env PLUNK_API_KEY=sk_your_key -- npx -y @plunk/mcp
+\`\`\`
+
+For Claude Desktop, Cursor, or any other client, add it to your MCP config:
+
+\`\`\`json
+{
+  "mcpServers": {
+    "plunk": {
+      "command": "npx",
+      "args": ["-y", "@plunk/mcp"],
+      "env": {
+        "PLUNK_API_KEY": "sk_your_key"
+      }
+    }
+  }
+}
+\`\`\`
+
+Self-hosting? Set \`PLUNK_API_URL\` to your own API domain.
+
+## Tools
+
+**Read-only** — the only tools registered when \`PLUNK_READ_ONLY=true\`: \`plunk_list_contacts\`, \`plunk_get_contact\`, \`plunk_get_email\`, \`plunk_verify_email\`, \`plunk_list_templates\`, \`plunk_list_campaigns\`, \`plunk_get_campaign\`, \`plunk_get_campaign_stats\`, \`plunk_list_segments\`, \`plunk_list_domains\`, \`plunk_check_domain\`, \`plunk_list_workflows\`, \`plunk_get_workflow\`, \`plunk_check_workflow\`, \`plunk_list_workflow_fields\`, \`plunk_list_workflow_executions\`, \`plunk_get_workflow_execution\`
+
+**Writing**: \`plunk_create_contact\`, \`plunk_update_contact\`, \`plunk_subscribe_contact\`, \`plunk_unsubscribe_contact\`, \`plunk_delete_contact\`, \`plunk_send_email\`, \`plunk_reschedule_email\`, \`plunk_cancel_email\`, \`plunk_track_event\`, \`plunk_create_template\`, \`plunk_create_campaign\`, \`plunk_test_campaign\`, \`plunk_send_campaign\`, \`plunk_cancel_campaign\`, \`plunk_create_segment\`, \`plunk_create_workflow\`, \`plunk_update_workflow\`, \`plunk_duplicate_workflow\`, \`plunk_delete_workflow\`, \`plunk_add_workflow_step\`, \`plunk_add_workflow_steps\`, \`plunk_update_workflow_step\`, \`plunk_delete_workflow_step\`, \`plunk_connect_workflow_steps\`, \`plunk_disconnect_workflow_steps\`, \`plunk_set_workflow_enabled\`, \`plunk_start_workflow_execution\`, \`plunk_cancel_workflow_executions\`
+
+Workflows are created disabled. The agent adds steps (emails, delays, yes/no and multi-branch conditions), and \`plunk_check_workflow\` reports anything that would fail at run time; enabling is refused while such errors remain.
+
+## Safety
+
+- **Sends ask you first.** Sending a campaign, or an email to more than one recipient, prompts you and shows the recipient count. Enabling a workflow that sends email asks too. The confirmation comes from you through your MCP client, not from the model.
+- **Read-only mode is structural.** With \`PLUNK_READ_ONLY=true\` the mutating tools are never registered, so they cannot be invoked at all.
+- **Account actions are out of reach.** Billing, project deletion, team members and API keys require a dashboard session, so no tool can touch them.
+
+[Home](/index.md) | [Pricing](/pricing) | [Documentation](https://docs.useplunk.com/mcp-server)
+`,
+  changelog: changelogMarkdown(),
 };
 
-export {MARKDOWN_SLUGS, hasMarkdownVariant} from './markdown-slugs';
+/** Built from the same data as /changelog, so the two cannot drift apart. */
+function changelogMarkdown() {
+  const months = groupByMonth(CHANGELOG).map(month => {
+    const lines = month.entries.map(entry => {
+      const title = entry.href ? `[${entry.title}](${entry.href})` : entry.title;
+      return `- **${title}** (${formatDay(entry.date)}): ${entry.description}`;
+    });
+    return `## ${month.label}\n\n${lines.join('\n')}`;
+  });
+
+  return `# Changelog | Plunk
+
+Features and improvements we have shipped, newest first. Plunk is open source, so the full commit history is on GitHub: https://github.com/useplunk/plunk/commits/next
+
+${months.join('\n\n')}
+
+[Pricing](/pricing) | [Documentation](https://docs.useplunk.com)
+`;
+}

@@ -1,6 +1,6 @@
-import {motion} from 'framer-motion';
-import Script from 'next/script';
-import React from 'react';
+import {motion, useReducedMotion} from 'framer-motion';
+import {Plus} from 'lucide-react';
+import React, {useState} from 'react';
 
 export interface FAQ {
   question: string;
@@ -13,9 +13,15 @@ interface FAQSectionProps {
 }
 
 export function FAQSection({faqs, schemaId = 'faq-schema'}: FAQSectionProps) {
+  const still = useReducedMotion();
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+
   return (
     <>
-      <Script
+      {/* A plain `<script>` rather than `next/script`, whose default
+          `afterInteractive` strategy injects the tag after hydration and so
+          leaves the JSON-LD out of the server-rendered HTML a crawler reads. */}
+      <script
         id={schemaId}
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -35,41 +41,85 @@ export function FAQSection({faqs, schemaId = 'faq-schema'}: FAQSectionProps) {
       />
 
       <section className={'border-t border-neutral-200'}>
-        <div className={'mx-auto max-w-[88rem] px-6 py-16 sm:px-10 sm:py-20'}>
+        {/* Heading beside the questions, not above them: stacked, it leaves
+            empty page down the right of every entry, and its own column gives
+            the list a shorter, more readable measure. */}
+        <div className={'mx-auto grid max-w-[88rem] gap-10 px-6 py-16 sm:px-10 sm:py-20 lg:grid-cols-12 lg:gap-16'}>
           <motion.div
             initial={{opacity: 0, y: 20}}
             whileInView={{opacity: 1, y: 0}}
             viewport={{once: true}}
             transition={{duration: 0.7, ease: [0.22, 1, 0.36, 1]}}
-            className={'mb-12'}
+            className={'lg:col-span-4'}
           >
             <h2
-              style={{fontFamily: 'var(--font-display)'}}
-              className={'text-[clamp(2rem,5vw,4rem)] font-extrabold leading-[0.95] tracking-[-0.03em] text-neutral-900'}
+              className={
+                'max-w-[12ch] font-display text-h2 font-extrabold leading-[0.95] tracking-[-0.03em] text-neutral-900'
+              }
             >
               Frequently asked questions
             </h2>
           </motion.div>
 
-          <div className={'mx-auto max-w-3xl divide-y divide-neutral-200'}>
-            {faqs.map((faq, index) => (
-              <motion.div
-                key={index}
-                initial={{opacity: 0, y: 16}}
-                whileInView={{opacity: 1, y: 0}}
-                viewport={{once: true}}
-                transition={{duration: 0.5, delay: index * 0.06, ease: [0.22, 1, 0.36, 1]}}
-                className={'py-8'}
-              >
-                <h3
-                  style={{fontFamily: 'var(--font-display)'}}
-                  className={'text-lg font-bold tracking-[-0.02em] text-neutral-900'}
+          {/* Questions only, answers on demand, one open at a time.
+
+              Not `<details>`, which cannot animate its own height. The answers
+              are always in the document (crawlers and screen readers get them)
+              and their height eases open and shut. */}
+          <div className={'border-y border-neutral-200 lg:col-span-8'}>
+            {faqs.map((faq, index) => {
+              const open = openIndex === index;
+              const id = `${schemaId}-answer-${index}`;
+              return (
+                <motion.div
+                  key={faq.question}
+                  initial={still ? undefined : {opacity: 0, y: 12}}
+                  whileInView={still ? undefined : {opacity: 1, y: 0}}
+                  viewport={{once: true}}
+                  transition={{duration: 0.45, delay: still ? 0 : index * 0.04, ease: [0.22, 1, 0.36, 1]}}
+                  className={'border-b border-neutral-200 last:border-b-0'}
                 >
-                  {faq.question}
-                </h3>
-                <p className={'mt-3 leading-relaxed text-neutral-600'}>{faq.answer}</p>
-              </motion.div>
-            ))}
+                  <h3>
+                    <button
+                      type={'button'}
+                      aria-expanded={open}
+                      aria-controls={id}
+                      onClick={() => setOpenIndex(open ? null : index)}
+                      className={
+                        'flex w-full items-center justify-between gap-6 py-5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-neutral-900'
+                      }
+                    >
+                      <span className={'font-display text-lg font-semibold tracking-[-0.01em] text-neutral-900'}>
+                        {faq.question}
+                      </span>
+                      <Plus
+                        aria-hidden
+                        strokeWidth={1.75}
+                        className={`h-5 w-5 flex-shrink-0 text-neutral-500 transition-transform duration-300 ${open ? 'rotate-45' : ''}`}
+                      />
+                    </button>
+                  </h3>
+                  <motion.div
+                    id={id}
+                    role={'region'}
+                    aria-hidden={!open}
+                    initial={false}
+                    animate={open ? {height: 'auto', opacity: 1} : {height: 0, opacity: 0}}
+                    transition={
+                      still
+                        ? {duration: 0}
+                        : {
+                            height: {duration: 0.35, ease: [0.22, 1, 0.36, 1]},
+                            opacity: {duration: 0.25, delay: open ? 0.08 : 0},
+                          }
+                    }
+                    className={'overflow-hidden'}
+                  >
+                    <p className={'max-w-[70ch] pb-6 pr-11 leading-relaxed text-neutral-600'}>{faq.answer}</p>
+                  </motion.div>
+                </motion.div>
+              );
+            })}
           </div>
         </div>
       </section>

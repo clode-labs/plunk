@@ -31,7 +31,30 @@ if (process.env.REDIS_URL) {
 }
 
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-key-for-testing';
+
+// JWT_SECRET has no default in constants.ts, so fill in a placeholder for a
+// contributor whose .env lacks it. The SES keys need none: when they are empty the SES client uses the AWS SDK
+// default credential chain, and tests never reach SES.
+//
+// Every other required var (the *_URI values, AWS_SES_REGION, DATABASE_URL,
+// REDIS_URL) ships with a value in .env.example and is set by the CI workflow,
+// and the DB/Redis URLs must point at real services.
+const TEST_ENV_DEFAULTS: Record<string, string> = {
+  JWT_SECRET: 'test-jwt-secret-key-for-testing',
+};
+
+for (const [key, value] of Object.entries(TEST_ENV_DEFAULTS)) {
+  // Empty strings count as unset — validateEnv treats "" as missing.
+  if (!process.env[key]) {
+    process.env[key] = value;
+  }
+}
+
+// API rate limiting ships disabled so that upgrading Plunk never starts refusing a
+// self-hoster's existing traffic. The suite has to exercise it regardless, so it is
+// forced on here rather than defaulted above — otherwise the rate limit tests would
+// assert against a middleware that returns immediately, and still pass.
+process.env.RATE_LIMIT_ENABLED = 'true';
 
 // Static import is safe: database.ts only reads env in initialize(), which runs
 // in beforeAll — well after the env mutations above.

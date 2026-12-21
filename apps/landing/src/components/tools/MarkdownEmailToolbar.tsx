@@ -38,7 +38,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
   const [showImageInput, setShowImageInput] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
 
-  // Factory function to create editor command handlers
   const createCommandHandler = useCallback(
     (command: (editor: Editor) => void) => () => {
       if (!editor) return;
@@ -47,7 +46,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
     [editor],
   );
 
-  // Complex handlers that need state management
   const addLink = useCallback(() => {
     if (!editor || !linkUrl) return;
     if (editor.isActive('link')) {
@@ -108,7 +106,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
 
   return (
     <div className="border-b border-neutral-200 bg-neutral-50 p-2 flex flex-wrap gap-1 sticky top-0 z-40">
-      {/* History */}
       <div className="flex gap-0.5 pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -134,7 +131,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         </Button>
       </div>
 
-      {/* Text formatting */}
       <div className="flex gap-0.5 pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -193,7 +189,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         </Button>
       </div>
 
-      {/* Headings */}
       <div className="flex gap-0.5 pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -230,7 +225,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         </Button>
       </div>
 
-      {/* Lists */}
       <div className="flex gap-0.5 pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -267,7 +261,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         </Button>
       </div>
 
-      {/* Alignment */}
       <div className="flex gap-0.5 pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -315,7 +308,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         </Button>
       </div>
 
-      {/* Color picker */}
       <div className="relative pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -332,16 +324,15 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
             className="absolute top-10 left-0 bg-white border border-neutral-200 rounded-lg shadow-lg p-3 z-50 max-h-96 overflow-y-auto"
             style={{width: '280px'}}
           >
-            {/* Custom color input */}
             <div className="mb-3 pb-3 border-b border-neutral-200">
-              <label className="text-xs font-medium text-neutral-600 mb-1 block">Custom Color</label>
+              <label className="text-xs font-medium text-neutral-600 mb-1 block">Custom color</label>
               <div className="flex gap-2">
                 <Input
                   type="text"
                   value={customColor}
                   onChange={e => setCustomColor(e.target.value.toUpperCase())}
                   placeholder="#000000"
-                  className="h-8 text-xs font-mono"
+                  className="h-8 font-code text-xs"
                   maxLength={7}
                   onKeyDown={e => {
                     if (e.key === 'Enter') {
@@ -362,7 +353,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
               </div>
             </div>
 
-            {/* Color palette */}
             <div className="space-y-3">
               {EDITOR_COLOR_GROUPS.map(group => (
                 <div key={group.name}>
@@ -396,7 +386,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         )}
       </div>
 
-      {/* Link */}
       <div className="relative pr-2 border-r border-neutral-200">
         <Button
           type="button"
@@ -417,7 +406,7 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
                 value={linkUrl}
                 onChange={e => setLinkUrl(e.target.value)}
                 placeholder="https://example.com"
-                className="px-2 py-1 text-sm border border-neutral-200 rounded w-64"
+                className="px-2 py-1 text-ui border border-neutral-200 rounded w-64"
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
                     addLink();
@@ -441,7 +430,7 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
                   onMouseDown={e => e.preventDefault()}
                   onClick={removeLink}
                 >
-                  Remove Link
+                  Remove link
                 </Button>
               </div>
             )}
@@ -449,7 +438,6 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
         )}
       </div>
 
-      {/* Image */}
       <div className="relative">
         <Button
           type="button"
@@ -469,7 +457,7 @@ export function MarkdownEmailToolbar({editor}: ToolbarProps) {
                 value={imageUrl}
                 onChange={e => setImageUrl(e.target.value)}
                 placeholder="https://example.com/image.jpg"
-                className="px-2 py-1 text-sm border border-neutral-200 rounded w-64"
+                className="px-2 py-1 text-ui border border-neutral-200 rounded w-64"
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
                     addImage();

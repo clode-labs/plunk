@@ -1,4 +1,5 @@
-import {SES, type SESClientConfig} from '@aws-sdk/client-ses';
+import {SES} from '@aws-sdk/client-ses';
+import {STS} from '@aws-sdk/client-sts';
 import signale from 'signale';
 
 import {
@@ -11,217 +12,93 @@ import {
   SES_CONFIGURATION_SET_NO_TRACKING,
   TRACKING_TOGGLE_ENABLED,
 } from '../app/constants.js';
+import {buildRawMessage, type RawMessageParams} from '../utils/mime.js';
 
-/**
- * AWS SES Client
- *
- * When AWS_SES_ACCESS_KEY_ID / AWS_SES_SECRET_ACCESS_KEY are both set we pass
- * them as static credentials. Otherwise we omit `credentials` entirely so the
- * AWS SDK falls back to its default provider chain (env, ECS/EC2 instance
- * profile, or EKS IRSA / web-identity token). This lets the same image run with
- * a pod-assumed IAM role and no baked-in access keys.
- */
-const sesClientConfig: SESClientConfig = {
-  apiVersion: '2010-12-01',
-  region: AWS_SES_REGION,
-};
+/** Static keys when both are set, else the SDK default chain (see AWS_SES_STATIC_CREDENTIALS) */
+const awsCredentials = AWS_SES_STATIC_CREDENTIALS
+  ? {credentials: {accessKeyId: AWS_SES_ACCESS_KEY_ID, secretAccessKey: AWS_SES_SECRET_ACCESS_KEY}}
+  : {};
 
 if (AWS_SES_STATIC_CREDENTIALS) {
-  sesClientConfig.credentials = {
-    accessKeyId: AWS_SES_ACCESS_KEY_ID,
-    secretAccessKey: AWS_SES_SECRET_ACCESS_KEY,
-  };
   signale.info('[SES] Using static AWS credentials from environment');
 } else {
   signale.info('[SES] No static AWS keys set — using default credential provider chain (IRSA/instance profile/env)');
 }
 
-export const ses = new SES(sesClientConfig);
-
-interface SendRawEmailParams {
-  from: {
-    name: string;
-    email: string;
-  };
-  to: string[] | {name?: string; email: string}[];
-  content: {
-    subject: string;
-    html: string;
-  };
-  reply?: string;
-  headers?: Record<string, string> | null;
-  attachments?:
-    | {
-        filename: string;
-        content: string; // Base64 encoded
-        contentType: string;
-        contentId?: string;
-        disposition?: 'attachment' | 'inline';
-      }[]
-    | null;
-  tracking?: boolean;
-}
+export const ses = new SES({
+  apiVersion: '2010-12-01',
+  region: AWS_SES_REGION,
+  ...awsCredentials,
+});
 
 /**
- * Break long lines to comply with email RFC standards
+ * AWS STS Client, used only to look up the account the SES credentials belong to
  */
-function breakLongLines(input: string, maxLineLength: number, isBase64 = false): string {
-  if (isBase64) {
-    // For base64 content, break at exact intervals without looking for spaces
-    const result = [];
-    for (let i = 0; i < input.length; i += maxLineLength) {
-      result.push(input.substring(i, i + maxLineLength));
-    }
-    return result.join('\n');
-  } else {
-    // For text content, break at spaces when possible
-    const lines = input.split('\n');
-    const result = [];
-    for (let line of lines) {
-      while (line.length > maxLineLength) {
-        let pos = maxLineLength;
-        while (pos > 0 && line[pos] !== ' ') {
-          pos--;
-        }
-        if (pos === 0) {
-          pos = maxLineLength;
-        }
-        result.push(line.substring(0, pos));
-        line = line.substring(pos).trim();
-      }
-      result.push(line);
-    }
-    return result.join('\n');
-  }
-}
+const sts = new STS({
+  region: AWS_SES_REGION,
+  ...awsCredentials,
+});
+
+let awsAccountId: Promise<string> | undefined;
 
 /**
- * Send a raw email via AWS SES with full MIME formatting
+ * The AWS account the SES credentials belong to. GetCallerIdentity needs no IAM
+ * permission, so this works with any policy. Looked up once and cached; a failed
+ * lookup is not cached, so the next call tries again.
  */
-export async function sendRawEmail({
-  from,
-  to,
-  content,
-  reply,
-  headers,
-  attachments,
-  tracking = true,
-}: SendRawEmailParams): Promise<{messageId: string}> {
-  // Generate unique boundaries for multipart messages
-  const altBoundary = `----=_AltPart_${Math.random().toString(36).substring(2)}`;
-  const mixedBoundary = attachments?.some(a => (a.disposition ?? 'attachment') === 'attachment')
-    ? `----=_MixedPart_${Math.random().toString(36).substring(2)}`
-    : null;
-  const relatedBoundary = attachments?.some(a => a.disposition === 'inline')
-    ? `----=_RelatedPart_${Math.random().toString(36).substring(2)}`
-    : null;
-
-  // Format To header with names if provided
-  const toHeader = to
-    .map(recipient => {
-      if (typeof recipient === 'string') {
-        return recipient;
-      } else {
-        return recipient.name ? `${recipient.name} <${recipient.email}>` : recipient.email;
+export const getAwsAccountId = (): Promise<string> => {
+  awsAccountId ??= sts
+    .getCallerIdentity({})
+    .then(identity => {
+      if (!identity.Account) {
+        throw new Error('GetCallerIdentity returned no account');
       }
+      return identity.Account;
     })
-    .join(', ');
+    .catch((error: unknown) => {
+      awsAccountId = undefined;
+      throw error;
+    });
 
-  // Extract just email addresses for Destinations (SES requirement)
-  const destinations = to.map(recipient => (typeof recipient === 'string' ? recipient : recipient.email));
+  return awsAccountId;
+};
 
-  // Determine root content type
-  let rootContentType = `multipart/alternative; boundary="${altBoundary}"`;
-  if (mixedBoundary) {
-    rootContentType = `multipart/mixed; boundary="${mixedBoundary}"`;
-  } else if (relatedBoundary) {
-    rootContentType = `multipart/related; boundary="${relatedBoundary}"`;
-  }
+/** Message tag that carries the sending project; read back by the SES event webhook. */
+export const SES_PROJECT_TAG = 'plunk-project';
 
-  // Serialize the caller-provided headers (built by buildEmailHeaders), filtering
-  // out empties so we never emit a blank line inside the header section.
-  // Per RFC 5322 §2.1, a blank line terminates the header section, so any blank
-  // line here would push subsequent headers (notably List-Unsubscribe) into the body.
-  const extraHeaderLines = headers ? Object.entries(headers).map(([key, value]) => `${key}: ${value}`) : [];
-  const extraHeaders = extraHeaderLines.length > 0 ? `\n${extraHeaderLines.join('\n')}` : '';
+export interface SendRawParams {
+  /** A message from `buildRawMessage` */
+  raw: string;
+  /** The sending identity and where bounces go: the address alone, the name is in the From header */
+  source: string;
+  destination: string;
+  tracking?: boolean;
+  /**
+   * Tags the message with its project. SES echoes message tags back in `mail.tags` on every
+   * event notification, so a bounce or complaint can still be charged to the project after
+   * the email row is gone -- deleting contacts or resetting a project cascades their emails.
+   * Only metered sends pass this: a bounce carrying the tag is counted against the project.
+   */
+  projectId?: string;
+}
 
-  // Build raw MIME message
-  let rawMessage = `From: ${from.name} <${from.email}>
-To: ${toHeader}
-Reply-To: ${reply || from.email}
-Subject: ${content.subject}
-MIME-Version: 1.0
-Content-Type: ${rootContentType}${extraHeaders}
-
-`;
-
-  // building the body
-  if (mixedBoundary) {
-    rawMessage += `--${mixedBoundary}\n`;
-    if (relatedBoundary) {
-      rawMessage += `Content-Type: multipart/related; boundary="${relatedBoundary}"\n\n`;
-      rawMessage += `--${relatedBoundary}\n`;
-    }
-  } else if (relatedBoundary) {
-    rawMessage += `--${relatedBoundary}\n`;
-  }
-
-  // If we are nested, we need to specify that this next part is the alternative container
-  if (mixedBoundary || relatedBoundary) {
-    rawMessage += `Content-Type: multipart/alternative; boundary="${altBoundary}"\n\n`;
-  }
-
-  // The alternative part content (always contains HTML)
-  rawMessage += `--${altBoundary}
-Content-Type: text/html; charset=utf-8
-Content-Transfer-Encoding: 7bit
-
-${breakLongLines(content.html, 500)}
---${altBoundary}--
-`;
-
-  // Add inline attachments to the related container
-  if (relatedBoundary) {
-    const inlineAttachments = attachments?.filter(a => a.disposition === 'inline') ?? [];
-    for (const attachment of inlineAttachments) {
-      rawMessage += `\n--${relatedBoundary}
-Content-Type: ${attachment.contentType}
-Content-Transfer-Encoding: base64
-Content-ID: <${attachment.contentId || attachment.filename}>
-Content-Disposition: inline; filename="${attachment.filename}"
-
-${breakLongLines(attachment.content, 76, true)}`;
-    }
-    rawMessage += `\n--${relatedBoundary}--`;
-  }
-
-  // Add regular attachments to the mixed container
-  if (mixedBoundary) {
-    const regularAttachments = attachments?.filter(a => (a.disposition ?? 'attachment') === 'attachment') ?? [];
-    for (const attachment of regularAttachments) {
-      rawMessage += `\n--${mixedBoundary}
-Content-Type: ${attachment.contentType}
-Content-Transfer-Encoding: base64
-Content-Disposition: attachment; filename="${attachment.filename}"
-
-${breakLongLines(attachment.content, 76, true)}`;
-    }
-    rawMessage += `\n--${mixedBoundary}--`;
-  }
-
-  // Determine which configuration set to use
-  // Only use NO_TRACKING if tracking toggle is enabled AND tracking is disabled
+/** Hand a built message to SES */
+export async function sendRaw({
+  raw,
+  source,
+  destination,
+  tracking = true,
+  projectId,
+}: SendRawParams): Promise<{messageId: string}> {
   const configurationSetName =
     TRACKING_TOGGLE_ENABLED && !tracking ? SES_CONFIGURATION_SET_NO_TRACKING : SES_CONFIGURATION_SET;
 
-  // Send via SES
   const response = await ses.sendRawEmail({
-    Destinations: destinations,
+    Destinations: [destination],
     ConfigurationSetName: configurationSetName,
-    RawMessage: {
-      Data: new TextEncoder().encode(rawMessage),
-    },
-    Source: `${from.name} <${from.email}>`,
+    RawMessage: {Data: new TextEncoder().encode(raw)},
+    Source: source,
+    ...(projectId && {Tags: [{Name: SES_PROJECT_TAG, Value: projectId}]}),
   });
 
   if (!response.MessageId) {
@@ -229,6 +106,19 @@ ${breakLongLines(attachment.content, 76, true)}`;
   }
 
   return {messageId: response.MessageId};
+}
+
+/** Build and send in one step, for a send that has no email row (a campaign test) */
+export async function sendRawEmail(
+  params: RawMessageParams & Pick<SendRawParams, 'tracking' | 'projectId'>,
+): Promise<{messageId: string}> {
+  return sendRaw({
+    raw: buildRawMessage(params),
+    source: params.from.email,
+    destination: params.to.email,
+    tracking: params.tracking,
+    projectId: params.projectId,
+  });
 }
 
 /**
@@ -249,7 +139,6 @@ export const getIdentities = async (domains: string[]): Promise<{domain: string;
  * Verify a domain and get DKIM tokens for DNS configuration
  */
 export const verifyDomain = async (domain: string): Promise<string[]> => {
-  // Verify DKIM for the domain
   const DKIM = await ses.verifyDomainDkim({Domain: domain});
 
   // Set custom MAIL FROM domain. The subdomain defaults to `plunk` and can be
@@ -264,9 +153,6 @@ export const verifyDomain = async (domain: string): Promise<string[]> => {
   return DKIM.DkimTokens ?? [];
 };
 
-/**
- * Get DKIM verification attributes for a domain
- */
 export const getDomainVerificationAttributes = async (domain: string) => {
   const attributes = await ses.getIdentityDkimAttributes({
     Identities: [domain],
@@ -299,6 +185,33 @@ export const getDomainVerificationAttributes = async (domain: string) => {
 };
 
 /**
+ * DKIM and custom MAIL FROM status for up to 100 domains in two SES calls. A domain SES doesn't
+ * know is absent from the result.
+ */
+export const getDomainAuthentication = async (
+  domains: string[],
+): Promise<Map<string, {dkim: string; mailFrom: string | null}>> => {
+  const result = new Map<string, {dkim: string; mailFrom: string | null}>();
+  if (domains.length === 0) return result;
+
+  const [dkim, mailFrom] = await Promise.all([
+    ses.getIdentityDkimAttributes({Identities: domains}),
+    ses.getIdentityMailFromDomainAttributes({Identities: domains}),
+  ]);
+
+  for (const [domain, attributes] of Object.entries(dkim.DkimAttributes ?? {})) {
+    const mailFromAttributes = mailFrom.MailFromDomainAttributes?.[domain];
+    result.set(domain, {
+      dkim: attributes.DkimVerificationStatus ?? 'NotStarted',
+      // A MAIL FROM domain that was never set has no status at all.
+      mailFrom: mailFromAttributes?.MailFromDomain ? (mailFromAttributes.MailFromDomainStatus ?? 'Pending') : null,
+    });
+  }
+
+  return result;
+};
+
+/**
  * Disable bounce/complaint forwarding for a verified domain
  */
 export const disableFeedbackForwarding = async (domain: string): Promise<void> => {
@@ -308,11 +221,42 @@ export const disableFeedbackForwarding = async (domain: string): Promise<void> =
   });
 };
 
-/**
- * Delete a verified domain identity from AWS SES
- */
 export const deleteIdentity = async (domain: string): Promise<void> => {
   await ses.deleteIdentity({Identity: domain});
+};
+
+/**
+ * Check at startup that the configuration sets Plunk sends through exist in SES.
+ * A missing set otherwise only shows up as a failed send, with an AWS error that
+ * doesn't name the env var. The no-tracking set is only checked when it was
+ * configured explicitly, since that is the only case in which it is used.
+ * Never throws: a failed check is logged and the API keeps starting.
+ */
+export const verifyConfigurationSets = async (): Promise<void> => {
+  const sets: {envVar: string; name: string}[] = [{envVar: 'SES_CONFIGURATION_SET', name: SES_CONFIGURATION_SET}];
+  if (TRACKING_TOGGLE_ENABLED) {
+    sets.push({envVar: 'SES_CONFIGURATION_SET_NO_TRACKING', name: SES_CONFIGURATION_SET_NO_TRACKING});
+  }
+
+  for (const {envVar, name} of sets) {
+    try {
+      await ses.describeConfigurationSet({ConfigurationSetName: name});
+    } catch (error) {
+      const errorName = error instanceof Error ? error.name : undefined;
+
+      if (errorName === 'ConfigurationSetDoesNotExistException') {
+        signale.error(
+          `[SES] Configuration set "${name}" from ${envVar} does not exist in ${AWS_SES_REGION}. Emails sent through it will fail until it is created or ${envVar} is corrected.`,
+        );
+      } else if (errorName === 'AccessDenied' || errorName === 'AccessDeniedException') {
+        // Older IAM policies predate this check, so a missing permission is not a misconfiguration
+        signale.info('[SES] Skipped configuration set check: grant ses:DescribeConfigurationSet to enable it');
+        return;
+      } else {
+        signale.warn(`[SES] Could not verify configuration set "${name}" from ${envVar}:`, error);
+      }
+    }
+  }
 };
 
 /**
