@@ -11,7 +11,7 @@ on:
 jobs:
   test:
     name: Test Suite
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
 
     # Service containers for database and Redis.
     # Minio runs as a step instead: service containers cannot override the
@@ -157,7 +157,7 @@ jobs:
 
   lint:
     name: Lint & Type Check
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
 
     steps:
       - name: Checkout code

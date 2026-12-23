@@ -8,7 +8,7 @@ on:
 jobs:
   # Prepare metadata and tags for all builds
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
     outputs:
       is_release: ${{ steps.check-release.outputs.is_release }}
       release_tag: ${{ steps.check-release.outputs.release_tag }}
@@ -89,7 +89,7 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-latest
+            runner: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
 
@@ -147,7 +147,7 @@ jobs:
   # Merge platform-specific images into multi-arch manifest
   merge:
     needs: [ prepare, build ]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
     permissions:
       contents: read
       packages: write

@@ -27,7 +27,7 @@ on:
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.ACTIONS_RUNNER || 'platform-vm-runner' }}
     permissions:
       contents: read
       # Required for OIDC: lets the runner mint the token npm exchanges for
